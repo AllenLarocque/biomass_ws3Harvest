@@ -82,13 +82,14 @@ test_that("(e) a zone over the limit at period 1 gets no harvest then; the plan 
   st <- toyStands()
   st[standID == 4L, age := 0L]   # 100 of B's 300 ha younger than 20: 33 % > 25 %
   rules <- toyRules(list(zoneLayer = "B", type = "maxShareBelowAge", maxShare = 0.25, belowAge = 20))
-  res <- toySolve(rules, stands = st)
+  expect_message(res <- toySolve(rules, stands = st), "zone B is over its young-area limit.*1, 2")
   expect_equal(ws3ZonesOverLimit(res$fm, rules, 1L), "B")
   expect_equal(ws3ZonesOverLimit(res$fm, rules, 2L), "B")      # the young stand is 10 in period 2
   expect_equal(ws3ZonesOverLimit(res$fm, rules, 3L), character(0))
   expect_equal(res$status, "optimal")
   hB <- zoneHarvest(res$schedule, "B")
   expect_equal(hB[1:2], c(0, 0))
+  expect_gt(hB[3], 0)                                          # harvested once reopened
   expect_gt(zoneHarvest(res$schedule, "A")[1], 0)             # A is still harvested in period 1
   expect_true(res$young[period == 3L]$young <= 0.25 * 300 + 1e-6)  # the limit is back in period 3
 })
@@ -110,5 +111,47 @@ test_that("minimum ages are rounded up to the next age class", {
   skip_if_no_ws3_105()
   res <- toySolve(toyRules(list(zoneLayer = "B", type = "minAge", minAge = 55)))
   cutB <- res$schedule[grepl("B", zoneCombo)]
+  expect_gt(nrow(cutB), 0)
   expect_true(all(cutB$age >= 60))   # class 50 holds ages 50-59, some younger than 55
+})
+
+test_that("passing period only filters the report: over-limit zones are found over the whole horizon", {
+  skip_if_no_ws3_105()
+  st <- toyStands()
+  st[standID == 4L, age := 0L]   # B over its limit in periods 1 and 2
+  rules <- toyRules(list(zoneLayer = "B", type = "maxShareBelowAge", maxShare = 0.25, belowAge = 20))
+  res <- suppressMessages(toySolve(rules, stands = st, period = 1L))
+  expect_equal(res$status, "optimal")
+  expect_equal(res$cons$overLimit$period, 1L)                  # reported for period 1 only
+  expect_equal(res$cons$operability[zoneCombo == "B"]$closedPeriods, "1,2")  # closed in both
+  expect_equal(zoneHarvest(res$schedule, "B")[1:2], c(0, 0))
+})
+
+test_that("minAge and rotationAge are read only from rules of their own type", {
+  skip_if_no_ws3_105()
+  ## a share rule carrying a stray minAge must not raise B's minimum age
+  rules <- toyRules(list(zoneLayer = "B", type = "maxShareBelowAge", maxShare = 1, belowAge = 20,
+                         minAge = 90, rotationAge = 120))
+  res <- toySolve(rules)
+  expect_equal(res$cons$operability[zoneCombo == "B"]$minAge, 30)
+  expect_true(any(res$schedule[zoneCombo == "B"]$age < 90))
+})
+
+test_that("a minimum age above the model's maximum age makes the zone unharvestable, not the solve fail", {
+  skip_if_no_ws3_105()
+  rules <- toyRules(list(zoneLayer = "A", type = "rotation", rotationAge = 500))  # toy max_age is 200
+  expect_message(res <- toySolve(rules), "above the model's maximum age")
+  expect_equal(res$status, "optimal")
+  expect_equal(zoneHarvest(res$schedule, "A"), c(0, 0, 0))
+  expect_gt(sum(zoneHarvest(res$schedule, "B")), 0)
+})
+
+test_that("a rule zone with no stand in the model is reported", {
+  skip_if_no_ws3_105()
+  expect_message(toySolve(toyRules(list(zoneLayer = "C", type = "noHarvest"))), "zone C has no stand")
+})
+
+test_that("ws3ZoneThemes refuses more than 30 zone layers", {
+  zs <- as.data.table(setNames(as.list(rep(TRUE, 31)), paste0("z", 1:31)))
+  expect_error(ws3ZoneThemes(data.table(pixelIndex = 1L), zones = zs), "at most 30")
 })

@@ -5,11 +5,9 @@
 
 if (file.exists("../../R/ws3Constraints.R")) source("../../R/ws3Constraints.R")
 
-## ws3 1.0.5 from the r-reticulate virtualenv, when it exists and Python is not yet bound
-.ws3Venv <- path.expand("~/.virtualenvs/r-reticulate")
-if (requireNamespace("reticulate", quietly = TRUE) && dir.exists(.ws3Venv) &&
-    !reticulate::py_available(initialize = FALSE) && !nzchar(Sys.getenv("RETICULATE_PYTHON"))) {
-  try(reticulate::use_virtualenv(.ws3Venv, required = FALSE), silent = TRUE)
+## declare the pinned Python requirements before Python starts (a no-op once it has started)
+if (requireNamespace("reticulate", quietly = TRUE) && !reticulate::py_available(initialize = FALSE)) {
+  try(reticulate::py_require(c("ws3==1.0.5", "pulp")), silent = TRUE)
 }
 
 ws3Version <- function() {
@@ -111,14 +109,14 @@ def _toy_young(fm, zone, below):
 
 ## Build, constrain, solve and apply the toy model. Returns list(fm, status, cons, schedule, young).
 toySolve <- function(rules, stands = toyStands(), minHarvestAge = 30L, youngZone = "B",
-                     youngBelow = 20) {
+                     youngBelow = 20, period = NULL) {
   reticulate::py_run_string(.toyPython)
   main <- reticulate::import_main(convert = FALSE)
   st <- ws3ZoneThemes(stands, zones = stands[, .(A, B)])
   fm <- main$`_toy_build`(file.path(tempdir(), "ws3toy"), as.list(st$dev), as.list(st$zoneCombo),
                          as.list(as.integer(st$age)), as.list(st$area_ha),
                          as.integer(minHarvestAge), 3L, 10L)
-  cons <- ws3AddConstraintRules(fm, rules, zoneAreas = NULL, minHarvestAge = minHarvestAge)
+  cons <- ws3AddConstraintRules(fm, rules, zoneAreas = NULL, period = period, minHarvestAge = minHarvestAge)
   fm$compile_actions()
   fm$reset()
   ws3opt <- reticulate::import("ws3.opt")

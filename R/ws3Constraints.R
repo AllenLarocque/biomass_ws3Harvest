@@ -129,6 +129,8 @@ ws3ZoneThemes <- function(standTable, zones, column = "zoneCombo") {
     stop("zones must have unique, non-empty names")
   if (any(grepl("+", zoneNames, fixed = TRUE)) || "none" %in% zoneNames)
     stop("zone names must not contain '+' or be 'none'")
+  if (length(zoneNames) > 30L)
+    stop("ws3ZoneThemes handles at most 30 zone layers, not ", length(zoneNames))
   member <- matrix(!is.na(m) & m != 0, nrow = nrow(m))
   ## one integer key per combination, then one string per distinct key
   key <- as.vector(member %*% (2^(seq_along(zoneNames) - 1)))
@@ -189,8 +191,10 @@ ws3ZonesOverLimit <- function(fm, rules, period, zoneAreas = NULL, zoneTheme = N
 #' @param rules rules table (zoneLayer, type, minAge, maxShare, belowAge, rotationAge).
 #' @param zoneAreas named numeric, zone areas in ha (all stands, harvestable or not); NULL
 #'   computes them from `fm`.
-#' @param period ws3 periods in which a zone over its young-area limit is closed to harvest and
-#'   its share row dropped (see `ws3ZonesOverLimit()`); NULL = every period of the model.
+#' @param period ws3 periods to report in `overLimit`; NULL = all. Zones over their young-area
+#'   limit are always found, closed to harvest and their share rows dropped over the whole
+#'   horizon (see `ws3ZonesOverLimit()`), or the other periods' rows could make the problem
+#'   infeasible.
 #' @param minHarvestAge global minimum harvest age (years).
 #' @param acode the harvest action.
 #' @param zoneTheme theme number holding the zone combination (default: the last theme).
@@ -203,15 +207,20 @@ ws3AddConstraintRules <- function(fm, rules, zoneAreas = NULL, period = NULL, mi
   main <- .ws3ConstraintsPy()
   ti <- .ws3ZoneThemeIndex(fm, zoneTheme)
   horizon <- reticulate::py_to_r(fm$horizon)
-  periods <- if (is.null(period)) seq_len(horizon) else as.integer(period)
+  maxAge <- reticulate::py_to_r(fm$max_age)
   combos <- unlist(reticulate::py_to_r(main$`_w3c_combos`(fm, ti)))
   zonesIn <- function(combo) if (combo == "none") character(0) else strsplit(combo, "+", fixed = TRUE)[[1]]
 
   share <- rules[type == "maxShareBelowAge"]
   if (is.null(zoneAreas) && nrow(share)) zoneAreas <- ws3ZoneAreas(fm, unique(share$zoneLayer), zoneTheme)
 
-  ## zones over their limit, per period
-  overLimit <- data.table::rbindlist(lapply(periods, function(t) {
+  ## rule zones with no stand in the model
+  for (z in setdiff(unique(rules$zoneLayer), unique(unlist(lapply(combos, zonesIn)))))
+    message("ws3AddConstraintRules: zone ", z, " has no stand in the model; its rules have no effect")
+
+  ## zones over their limit, per period: always over the whole horizon, because the share rows
+  ## of every period depend on it (`period` only filters what is returned)
+  overLimit <- data.table::rbindlist(lapply(seq_len(horizon), function(t) {
     z <- ws3ZonesOverLimit(fm, share, t, zoneAreas, zoneTheme)
     data.table(zoneLayer = as.character(z), period = rep(as.integer(t), length(z)))
   }))
@@ -226,7 +235,13 @@ ws3AddConstraintRules <- function(fm, rules, zoneAreas = NULL, period = NULL, mi
     zs <- zonesIn(combo)
     zr <- rules[zoneLayer %in% zs]
     minAge <- if (any(zr$type == "noHarvest")) NA_real_ else
-      ceiling(max(c(minHarvestAge, zr$minAge, zr$rotationAge), na.rm = TRUE))
+      ceiling(max(c(minHarvestAge, zr[type == "minAge"]$minAge, zr[type == "rotation"]$rotationAge),
+                  na.rm = TRUE))
+    if (!is.na(minAge) && minAge > maxAge) {
+      message("ws3AddConstraintRules: zone combination ", combo, " has a minimum harvest age of ", minAge,
+              ", above the model's maximum age (", maxAge, "): not harvested")
+      minAge <- NA_real_
+    }
     closed <- sort(unique(overLimit[zoneLayer %in% zs]$period))
     open <- setdiff(seq_len(horizon), closed)
     main$`_w3c_set_operability`(fm, ti, combo, if (is.na(minAge)) NULL else as.integer(minAge),
@@ -251,5 +266,10 @@ ws3AddConstraintRules <- function(fm, rules, zoneAreas = NULL, period = NULL, mi
     ubs[[length(ubs) + 1]] <- ub
   }
   rows <- main$`_w3c_share_rows`(as.list(names), tis, cs, belows, ubs)
-  list(coeffFuncs = reticulate::py_get_item(rows, 0L), cgenData = reticulate::py_get_item(rows, 1L), operability = oper[], overLimit = overLimit[])
+  if (!is.null(period)) {
+    keep <- overLimit$period %in% as.integer(period)   # outside `[`: there `period` is the column
+    overLimit <- overLimit[keep]
+  }
+  list(coeffFuncs = reticulate::py_get_item(rows, 0L), cgenData = reticulate::py_get_item(rows, 1L),
+       operability = oper[], overLimit = overLimit[])
 }
