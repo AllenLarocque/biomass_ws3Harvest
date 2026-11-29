@@ -77,8 +77,16 @@ disturbance since the plan, never because the stand changed by growth or senesce
 | Reason | Evidence |
 |---|---|
 | no cohorts | the cell has no cohorts now (NA, pixel group 0, or a pixel group without cohorts) |
-| disturbed by another source since the plan | a row of `appliedDisturbances` (e.g. from `disturbanceApply_LandR`) from another source hit the cell in the plan year or later; collected at each `harvest` event, restarted at each `ws3Plan` |
+| disturbed by another source since the plan | a row of `appliedDisturbances` (e.g. from `disturbanceApply_LandR`) from another source, dated the plan year or later, hit the cell, and was not already there when `ws3Plan` ran (the plan saw those); collected at each `harvest` event, restarted at each `ws3Plan` |
 | planned by another source this year | another source has a planned whole-cell row (severity 1, `speciesCode`, `ageMin`, `ageMax` NA) for the cell this year in `disturbanceTable` |
+
+What this relies on:
+- `appliedDisturbances` holding each year's applied rows until at least this module's next `harvest`
+  event (as `disturbanceApply_LandR` does: its rows of year t-1 are there at year t's `harvest`). A
+  disturbance applied and cleared without leaving rows there is not seen; the cell is still planned
+  unless it has no cohorts.
+- `harvestPriority` running after the other planners whose planned whole-cell rows should take the cell:
+  rows another source writes later in the year are not seen.
 
 Each year with skips, a message gives their number by reason. The skips limit only the planned rows: with
 `applyHarvest = TRUE` the module's own cut is the whole year's raster.

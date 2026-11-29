@@ -24,9 +24,11 @@ toyLandscape <- function() {
 ## year `pauseAt`, `between(sim)` returns the simList to continue with, and the run goes on to `end`.
 ## Returns list(sim, outputPath, cuts, skipMessages, warnings): cuts are the cells of each year's
 ## clearcut_<year>.tif; skipMessages the module's "planned cell(s) skipped" messages; warnings every
-## warning the run gave (other messages are dropped). Tests assert on the warnings they expect.
+## warning the run gave (other messages are dropped). A run that finishes expects no warning
+## except those matching the regular expression `allowWarnings`.
 toyRun <- function(moduleParams = list(), params = list(), objects = list(), end = 2021,
-                   modulePath = bwhModulePath(), pauseAt = NULL, between = NULL) {
+                   modulePath = bwhModulePath(), pauseAt = NULL, between = NULL,
+                   allowWarnings = NULL) {
   withr::local_options(spades.useRequire = FALSE, spades.moduleCodeChecks = FALSE)
   params$biomass_ws3Harvest <- modifyList(list(ws3Horizon = 2L, ws3BaseYear = 2011L), moduleParams)
   objs <- modifyList(toyLandscape(), objects)
@@ -61,6 +63,8 @@ toyRun <- function(moduleParams = list(), params = list(), objects = list(), end
     f <- file.path(out, "harvest", sprintf("clearcut_%d.tif", y))
     if (file.exists(f)) which(terra::values(terra::rast(f), mat = FALSE) %in% 1) else integer()
   })
+  unexpected <- if (is.null(allowWarnings)) warns else warns[!grepl(allowWarnings, warns)]
+  testthat::expect_identical(unexpected, character(), label = "unexpected warnings of the toy run")
   list(sim = sim, outputPath = out, cuts = cuts, skipMessages = skipMessages, warnings = warns)
 }
 

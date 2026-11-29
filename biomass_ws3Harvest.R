@@ -157,6 +157,8 @@ del _fm, _ws3fm_init
       if (isTRUE(P(sim)$writeDisturbanceTable)) {
         sim$.ws3PlanYear <- as.integer(time(sim))
         sim$.ws3DisturbedSincePlan <- integer()
+        ## applied rows already there: the plan sees their effect, so they do not count as "since"
+        sim$.ws3AppliedAtPlan <- appliedRowKeys(sim$appliedDisturbances)
       }
       sim <- .ws3Plan(sim)
       sim <- scheduleEvent(sim, time(sim) + P(sim)$ws3PeriodLength,
@@ -165,17 +167,19 @@ del _fm, _ws3fm_init
     harvest = {
       ## the cut ws3Plan allocated to this year
       clearcut <- readHarvestYear(time(sim), file.path(outputPath(sim), "harvest"))
+      clearcutVals <- if (is.null(clearcut)) NULL else terra::values(clearcut, mat = FALSE)
       ## the year's planned rows, from the state before this module's own cut
       if (isTRUE(P(sim)$writeDisturbanceTable)) {
         if (!is.null(sim$.ws3PlanYear))
           sim$.ws3DisturbedSincePlan <- union(sim$.ws3DisturbedSincePlan,
-            disturbedByOtherSources(sim$appliedDisturbances, sim$.ws3PlanYear))
-        skips <- plannedSkips(clearcutCells(clearcut), sim$cohortData, sim$pixelGroupMap,
+            disturbedByOtherSources(sim$appliedDisturbances, sim$.ws3PlanYear,
+                                    exclude = sim$.ws3AppliedAtPlan))
+        skips <- plannedSkips(clearcutCells(clearcutVals), sim$cohortData, sim$pixelGroupMap,
                               disturbedSincePlan = sim$.ws3DisturbedSincePlan,
                               disturbanceTable = sim$disturbanceTable, year = time(sim))
         msg <- skipMessage(skips, time(sim))
         if (!is.null(msg)) message(msg)
-        planned <- plannedRowsFromAllocation(clearcut, time(sim), P(sim)$harvestPrescription,
+        planned <- plannedRowsFromAllocation(clearcutVals, time(sim), P(sim)$harvestPrescription,
                                              skipCells = skips$pixelIndex)
         sim$disturbanceTable <- if (is.null(sim$disturbanceTable)) planned else
           rbind(sim$disturbanceTable, planned, fill = TRUE)
@@ -183,7 +187,7 @@ del _fm, _ws3fm_init
       if (!is.null(clearcut)) {
         ## with applyHarvest FALSE, cohorts are left for a module that applies the planned rows
         if (isTRUE(P(sim)$applyHarvest)) {
-          res <- applyHarvestAction("clearcut", clearcut, sim$cohortData, sim$pixelGroupMap)
+          res <- applyHarvestAction("clearcut", clearcutVals, sim$cohortData, sim$pixelGroupMap)
           sim$cohortData    <- res$cohortData
           sim$pixelGroupMap <- res$pixelGroupMap
         }

@@ -60,6 +60,11 @@ test_that("disturbedByOtherSources() keeps other sources' cells from the plan ye
   expect_identical(disturbedByOtherSources(applied, 2011), c(3L, 4L))
   expect_identical(disturbedByOtherSources(applied, 2012), 4L)
   expect_identical(disturbedByOtherSources(NULL, 2011), integer())
+  ## rows already there when the plan was made are left out; new rows on the same cell count
+  atPlan <- appliedRowKeys(appliedRows(c(3, 4), 2011, "fire"))
+  expect_identical(disturbedByOtherSources(applied, 2011, exclude = atPlan), 4L)
+  expect_identical(disturbedByOtherSources(appliedRows(c(3, 4), 2011, "fire"), 2011, exclude = atPlan),
+                   integer())
   expect_identical(disturbedByOtherSources(disturbanceTable::newDisturbanceTable("applied"), 2011), integer())
 })
 
@@ -98,6 +103,17 @@ test_that("plannedSkips() skips on disturbance evidence only, never on senescenc
     "biomass_ws3Harvest: year 2015: 6 planned cell(s) skipped (4 no cohorts, ",
     "1 disturbed by another source since the plan, 1 planned by another source this year)"))
   expect_null(skipMessage(sk[0], 2015))
+})
+
+test_that("applyClearcut() and clearcutCells() take the raster's values as well as the raster", {
+  r <- mock_harvest_raster(c(1L, 3L, 8L))
+  v <- terra::values(r, mat = FALSE)
+  cd <- mock_cohortData_binned(); pgm <- mock_pixelGroupMap()
+  a <- applyClearcut(r, cd, pgm); b <- applyClearcut(v, cd, pgm)
+  expect_identical(a$cohortData, b$cohortData)
+  expect_identical(terra::values(a$pixelGroupMap), terra::values(b$pixelGroupMap))
+  expect_identical(clearcutCells(v), clearcutCells(r))
+  expect_error(applyClearcut(v[-1], cd, pgm))
 })
 
 ## ── module metadata ─────────────────────────────────────────────────────────
@@ -249,7 +265,7 @@ test_that("a cell emptied between planning and its year has no row, with a messa
     sim$pixelGroupMap <- terra::setValues(sim$pixelGroupMap, pg)
     sim
   })
-  expect_length(chosen, 1)
+  expect_length(chosen, 1); expect_false(anyNA(chosen))
   expectRowsExcept(run, 2013, chosen)
   expectRowsExcept(run, 2012)
   expectRowsExcept(run, 2014)
@@ -271,7 +287,7 @@ test_that("senescence is not a disturbance: a cell whose oldest cohort died stil
       pixelGroup = 9L, speciesCode = "Pice_mar", ecoregionGroup = "E1", age = 5L, B = 10L))
     sim
   })
-  expect_length(chosen, 1)
+  expect_length(chosen, 1); expect_false(anyNA(chosen))
   expectRowsExcept(run, 2013)
   expect_true(chosen %in% run$sim$disturbanceTable[year == 2013L, pixelIndex])
   expect_identical(run$skipMessages, character())
@@ -290,7 +306,7 @@ test_that("a cell another source disturbed since the plan has no row; earlier or
                                      appliedRows(chosen$own, 2011, "biomass_ws3Harvest"))
     sim
   }, end = 2021)
-  expect_length(unlist(chosen), 3)
+  expect_length(unlist(chosen), 3); expect_false(anyNA(unlist(chosen)))
   expectRowsExcept(run, 2013, chosen$fire)
   expectRowsExcept(run, 2014)
   expectRowsExcept(run, 2012)
@@ -300,6 +316,33 @@ test_that("a cell another source disturbed since the plan has no row; earlier or
   ## the 2021 plan starts a new collection: the 2011 fire is before it
   expect_identical(run$sim$.ws3PlanYear, 2021L)
   expect_identical(run$sim$.ws3DisturbedSincePlan, integer())
+})
+
+test_that("applied rows already there when the plan was made do not skip; rows applied after do", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  ## another source's applied rows of the plan year on every cell, there before ws3Plan runs
+  atPlan <- appliedRows(1:100, 2011, "fire")
+  chosen <- NULL
+  run <- toyRun(list(writeDisturbanceTable = TRUE, applyHarvest = FALSE),
+                objects = list(appliedDisturbances = atPlan), end = 2014, pauseAt = 2011,
+                between = function(sim) {
+                  cells <- which(terra::values(terra::rast(file.path(SpaDES.core::outputPath(sim),
+                    "harvest", "clearcut_2013.tif")), mat = FALSE) %in% 1)
+                  chosen <<- cells[1]
+                  ## applied after the plan (in 2012): kept alongside the plan-time rows
+                  sim$appliedDisturbances <- rbind(sim$appliedDisturbances,
+                                                   appliedRows(chosen, 2012, "fire"))
+                  sim
+                })
+  expect_length(chosen, 1); expect_false(anyNA(chosen))
+  expectRowsExcept(run, 2011)
+  expectRowsExcept(run, 2012)
+  expectRowsExcept(run, 2013, chosen)
+  expectRowsExcept(run, 2014)
+  expect_identical(run$skipMessages, paste(
+    "biomass_ws3Harvest: year 2013: 1 planned cell(s) skipped",
+    "(1 disturbed by another source since the plan)"))
 })
 
 test_that("a cell another source planned a whole-cell row for this year has no row", {
@@ -314,7 +357,7 @@ test_that("a cell another source planned a whole-cell row for this year has no r
                                   plannedRowsOther(chosen$partial, 2013, source = "fire", severity = 0.5))
     sim
   })
-  expect_length(unlist(chosen), 2)
+  expect_length(unlist(chosen), 2); expect_false(anyNA(unlist(chosen)))
   expectRowsExcept(run, 2013, chosen$whole)
   expect_identical(run$skipMessages, paste(
     "biomass_ws3Harvest: year 2013: 1 planned cell(s) skipped",

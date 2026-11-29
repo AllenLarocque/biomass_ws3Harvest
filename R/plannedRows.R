@@ -7,7 +7,7 @@
 # as `disturbanceTable::disturbanceTableColumns("planned")`. Each row is a whole-pixel clearcut,
 # as applyClearcut() does it: speciesCode, ageMin and ageMax NA (every cohort), severity 1.
 # Cells in `skipCells` get no row. NULL or a raster with no cut cell gives zero rows, with every
-# column of the schema.
+# column of the schema. `clearcutRaster` may also be the raster's values vector.
 plannedRowsFromAllocation <- function(clearcutRaster, year, prescription = NA_character_,
                                       skipCells = integer()) {
   if (length(prescription) != 1L || !(is.character(prescription) || is.na(prescription)))
@@ -32,20 +32,30 @@ plannedRowsFromAllocation <- function(clearcutRaster, year, prescription = NA_ch
   disturbanceTable::validateDisturbanceTable(rows, "planned")
 }
 
-# clearcutCells(): the cells of a clearcut raster with value 1 (integer(0) for NULL)
-clearcutCells <- function(clearcutRaster) {
-  if (is.null(clearcutRaster)) return(integer())
-  vals <- terra::values(clearcutRaster, mat = FALSE)
+# clearcutCells(): the cells with value 1 of a clearcut raster, or of its values vector
+# (integer(0) for NULL)
+clearcutCells <- function(clearcut) {
+  if (is.null(clearcut)) return(integer())
+  vals <- if (inherits(clearcut, "SpatRaster")) terra::values(clearcut, mat = FALSE) else clearcut
   which(!is.na(vals) & vals == 1)
+}
+
+# appliedRowKeys(): one string per applied disturbance row, identifying it by its contents
+appliedRowKeys <- function(applied) {
+  if (is.null(applied) || !nrow(applied)) return(character())
+  cols <- intersect(c("year", "pixelIndex", "source", "type", "speciesCode", "age", "severity",
+                      "removedB"), names(applied))
+  do.call(paste, c(lapply(cols, function(cl) as.character(applied[[cl]])), sep = "\r"))
 }
 
 # disturbedByOtherSources(): cells of applied disturbance rows (disturbanceTableColumns("applied"),
 # e.g. disturbanceApply_LandR's appliedDisturbances) from a source other than this module, in
-# year `sinceYear` or later. NULL or an empty table gives integer(0).
-disturbedByOtherSources <- function(applied, sinceYear) {
+# year `sinceYear` or later, leaving out the rows whose appliedRowKeys() are in `exclude` (the rows
+# already there when the plan was made, which the plan saw). NULL or an empty table gives integer(0).
+disturbedByOtherSources <- function(applied, sinceYear, exclude = character()) {
   if (is.null(applied) || !nrow(applied)) return(integer())
   keep <- !is.na(applied$source) & applied$source != .bwhSource &
-    !is.na(applied$year) & applied$year >= sinceYear
+    !is.na(applied$year) & applied$year >= sinceYear & !(appliedRowKeys(applied) %in% exclude)
   sort(unique(as.integer(applied$pixelIndex[keep])))
 }
 
