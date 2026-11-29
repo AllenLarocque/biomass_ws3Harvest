@@ -9,9 +9,10 @@
 # cohorts in the stand's pixel group (pixelGroupMap and cohortData): the inventory has no ecoregion.
 #
 # Block IDs: ws3 needs positive stand (block) IDs, and 0 marks non-forest in the raster inventory,
-# while the inventory schema allows any integer standID. The planned stands get block IDs 1..n in
-# increasing standID order. The stand table carries the lookup as attribute "standLookup",
-# data.table(blockID, standID).
+# while the inventory schema allows any integer standID. When every planned standID is positive it
+# is its own block ID (so standID = pixelGroup gives the default path's blocks); otherwise all
+# planned stands get block IDs 1..n in increasing standID order. The stand table carries the lookup
+# as attribute "standLookup", data.table(blockID, standID).
 
 standInventoryColumns <- c("pixelIndex", "standID", "year", "age", "leadingSpecies")
 
@@ -52,7 +53,8 @@ inventoryPixels <- function(standInventory, pixelGroupMap, year = NULL) {
   if (anyNA(inv$standID))
     stop("standInventory: standID is NA where age and leadingSpecies are given")
 
-  inv[, blockID := match(standID, sort(unique(standID)))]
+  if (any(inv$standID <= 0L)) inv[, blockID := match(standID, sort(unique(standID)))] else
+    inv[, blockID := standID]
 
   inv[, pixelGroup := as.integer(terra::values(pixelGroupMap, mat = FALSE)[pixelIndex])]
   noGroup <- inv[is.na(pixelGroup) | pixelGroup == 0L, pixelIndex]

@@ -125,11 +125,12 @@ test_that("pixels with NA age or leading species are left out of the stands and 
   inv[standID == 2L, age := NA_real_]
   inv[pixelIndex %in% 41:60, leadingSpecies := NA_character_]  # pixel group 3
   stands <- standsFromInventory(inv, cd, L$pixelGroupMap)
-  expect_identical(attr(stands, "standLookup")[order(blockID), standID], c(1L, 4L, 5L))
-  expect_identical(sort(stands$pixelGroup), 1:3)   # block IDs of the planned stands only
+  expect_identical(attr(stands, "standLookup")[order(blockID)],
+                   data.table::data.table(blockID = c(1L, 4L, 5L), standID = c(1L, 4L, 5L)))
+  expect_identical(sort(stands$pixelGroup), c(1L, 4L, 5L))   # positive standIDs kept, gaps and all
   sm <- terra::values(standMapFromInventory(inv, L$pixelGroupMap), mat = FALSE)
   expect_true(all(is.na(sm[21:60])))
-  expect_identical(sm[c(1, 61, 81)], 1:3)
+  expect_identical(sm[c(1, 61, 81)], c(1L, 4L, 5L))
 })
 
 test_that("an empty inventory gives a stand table with no rows and the same columns", {
@@ -178,7 +179,22 @@ test_that("a malformed inventory stops, saying what is wrong", {
   expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "stand.*1.*more than one age")
 })
 
-test_that("any integer standIDs get block IDs 1..n in standID order, the same in the stands and the map", {
+test_that("positive standIDs are the block IDs unchanged, gaps included", {
+  L <- richLandscape()
+  cd <- richBinned(L)
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
+  inv[, standID := c(10L, 2L, 7L, 2147483647L, 40L)[standID]]   # pixel groups 1..5
+  stands <- standsFromInventory(inv, cd, L$pixelGroupMap)
+  expect_identical(attr(stands, "standLookup")[order(blockID)],
+                   data.table::data.table(blockID = c(2L, 7L, 10L, 40L, 2147483647L),
+                                          standID = c(2L, 7L, 10L, 40L, 2147483647L)))
+  expect_identical(stands[pixelGroup == 2147483647L, list(speciesCode, ecoregionGroup)],
+                   data.table::data.table(speciesCode = "Pice_mar", ecoregionGroup = "E2"))   # group 4
+  sm <- terra::values(standMapFromInventory(inv, L$pixelGroupMap), mat = FALSE)
+  expect_identical(sm, rep(c(10L, 2L, 7L, 2147483647L, 40L), each = 20))
+})
+
+test_that("with any standID <= 0, all get block IDs 1..n in standID order, the same in the stands and the map", {
   L <- richLandscape()
   cd <- richBinned(L)
   inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
