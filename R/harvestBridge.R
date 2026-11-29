@@ -33,14 +33,17 @@ def _ws3_apply_solution(fm, problem):
 # left with no cells are dropped. Pixel groups are not contiguous, and regenerated stands share
 # one across thousands of pixels, so clearing whole groups removed far more than ws3 allocated.
 # Returns list(cohortData, pixelGroupMap).
+# `harvestRast` may also be the raster's values vector (one per cell of pixelGroupMap).
 applyClearcut <- function(harvestRast, cohortData, pixelGroupMap) {
   stopifnot(
-    inherits(harvestRast, "SpatRaster"),
+    inherits(harvestRast, "SpatRaster") || (is.numeric(harvestRast) &&
+                                              length(harvestRast) == terra::ncell(pixelGroupMap)),
     inherits(pixelGroupMap, "SpatRaster"),
     is.data.table(cohortData),
     "pixelGroup" %in% names(cohortData)
   )
-  harvestVals <- terra::values(harvestRast, mat = FALSE)
+  harvestVals <- if (inherits(harvestRast, "SpatRaster")) terra::values(harvestRast, mat = FALSE) else
+    harvestRast
   pgVals      <- terra::values(pixelGroupMap, mat = FALSE)
   cut <- which(!is.na(harvestVals) & harvestVals == 1L & !is.na(pgVals) & pgVals != 0L)
   if (length(cut) == 0L) return(list(cohortData = cohortData, pixelGroupMap = pixelGroupMap))
@@ -50,12 +53,18 @@ applyClearcut <- function(harvestRast, cohortData, pixelGroupMap) {
   list(cohortData = cohortData[pixelGroup %in% pgVals], pixelGroupMap = pixelGroupMap)
 }
 
+# readHarvestYear(): the clearcut raster ws3 allocated to `year`, or NULL when there is none
+readHarvestYear <- function(year, harvestPath) {
+  tifPath <- file.path(harvestPath, sprintf("clearcut_%d.tif", as.integer(year)))
+  if (!file.exists(tifPath)) return(NULL)
+  terra::rast(tifPath)
+}
+
 # applyHarvestYear(): apply the clearcut raster ws3 allocated to `year`, if there is one.
 # Returns list(cohortData, pixelGroupMap, harvestRast), or NULL when there is no raster.
 applyHarvestYear <- function(year, harvestPath, cohortData, pixelGroupMap) {
-  tifPath <- file.path(harvestPath, sprintf("clearcut_%d.tif", as.integer(year)))
-  if (!file.exists(tifPath)) return(NULL)
-  harvestRast <- terra::rast(tifPath)
+  harvestRast <- readHarvestYear(year, harvestPath)
+  if (is.null(harvestRast)) return(NULL)
   out <- applyHarvestAction("clearcut", harvestRast, cohortData, pixelGroupMap)
   out$harvestRast <- harvestRast
   out
