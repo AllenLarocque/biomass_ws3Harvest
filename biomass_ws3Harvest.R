@@ -43,10 +43,8 @@ doEvent.biomass_ws3Harvest <- function(sim, eventTime, eventType) {
       # source helper files (harvestBridge before actionDispatch — applyClearcut needed in registry)
       lapply(c("inventoryBridge.R", "harvestBridge.R", "actionDispatch.R", "spatialBridge.R"),
              function(f) source(file.path(modulePath(sim), currentModule(sim), "R", f)))
-
-      # also source siteQuality from biomass_yieldTablesWS3
-      source(file.path(modulePath(sim), "biomass_yieldTablesWS3", "R", "siteQuality.R"))
-      source(file.path(modulePath(sim), "biomass_yieldTablesWS3", "R", "curveCache.R"))
+      # binSiteQuality() and devTypeTupleKey() are in this module's own R/ folder (copies of
+      # biomass_yieldTablesWS3's), which SpaDES loads into the module environment
 
       # verify Python ws3 is importable
       tryCatch(
