@@ -1,0 +1,251 @@
+# Harvest-constraint rules (noHarvest, minAge, rotation, maxShareBelowAge) inside a ws3 model.
+#
+# Zones are layers of a harvest-constraints zone raster (one named layer per zone, non-NA inside),
+# and rules are rows of a rules table (zoneLayer, type, minAge, maxShare, belowAge, rotationAge),
+# as in the harvestConstraints object of integrationSchemas.
+#
+# Translation:
+# - every stand carries one zone-combination theme value ("none", "A", "A+B", ...), so one
+#   operability rule per value can be exact: ws3 keeps the last of several matching masks;
+# - noHarvest: stands of a combination with a noHarvest zone get no harvest operability; they
+#   stay in the model under the null action, and still count toward their zones' areas;
+# - minAge and rotation: the minimum operable age of a combination is the largest of the global
+#   minimum harvest age and the minAge / rotationAge of its zones (rotation = harvest at or after
+#   rotationAge);
+# - maxShareBelowAge: one constraint row per rule and period, the zone's area younger than
+#   belowAge right after that period's actions, at most maxShare x the zone's area. A zone whose
+#   initial stands alone (with no harvest) are over the limit at the start of a period gets no
+#   harvest in that period, and that row is dropped for that period, so the problem stays feasible.
+
+.ws3ConstraintsPython <- "
+import functools as _w3c_ft
+
+def _w3c_combos(fm, ti):
+    return sorted(set(dtk[ti] for dtk in fm.dtypes))
+
+def _w3c_zone_area(fm, ti, zone, period=0):
+    return float(sum(a for dtk, dt in fm.dtypes.items() if zone in dtk[ti].split('+')
+                     for a in dt._areas[period].values()))
+
+def _w3c_young_unharvested(fm, ti, zone, below, period):
+    # area of the zone younger than `below` at the start of `period` (1 = the inventory), with no harvest
+    shift = (int(period) - 1) * fm.period_length
+    return float(sum(a for dtk, dt in fm.dtypes.items() if zone in dtk[ti].split('+')
+                     for age, a in dt._areas[0].items() if age + shift < below))
+
+def _w3c_set_operability(fm, ti, combo, minage, open_periods, acode):
+    # register the theme value, so masks can name it
+    fm._themes[ti].setdefault(combo, combo)
+    if minage is None or not open_periods:
+        exprs = []
+    elif len(open_periods) == len(fm.periods):
+        exprs = ['_age >= %d and _age <= %d' % (int(minage), fm.max_age)]
+    else:
+        # ws3 1.0.5 compiles '_cp = p' (not '_cp >= p'): one expression per open period
+        exprs = ['_cp = %d and _age >= %d and _age <= %d' % (int(p), int(minage), fm.max_age)
+                 for p in open_periods]
+    for dtk, dt in fm.dtypes.items():
+        if dtk[ti] != combo:
+            continue
+        dt.operability.pop(acode, None)   # drop the compiled ranges, or the old ones stay in use
+        if exprs:
+            dt.oper_expr[acode] = list(exprs)
+        else:
+            dt.oper_expr.pop(acode, None)
+    return len(exprs)
+
+def _w3c_young(fm, path, ti, combos, below):
+    # {period: area of the path's stratum if it is in the zone and younger than `below` after the action}
+    out = {}
+    for n in path:
+        d = n.data()
+        if d['_dtk'][ti] in combos and d['_age'] < below:
+            out[d['period']] = out.get(d['period'], 0.) + d['area']
+    return out
+
+def _w3c_share_rows(names, tis, combos, belows, ubs):
+    # coefficient functions and cgen_data for the share rows; ubs: list of {period: bound}
+    coeff, cgen = {}, {}
+    for name, ti, cs, below, ub in zip(names, tis, combos, belows, ubs):
+        coeff[name] = _w3c_ft.partial(_w3c_young, ti=int(ti), combos=frozenset(cs), below=float(below))
+        cgen[name] = {'lb': None, 'ub': {int(t): float(v) for t, v in ub.items()}}
+    return coeff, cgen
+"
+
+.ws3ConstraintsPy <- function() {
+  main <- reticulate::import_main(convert = FALSE)
+  if (!reticulate::py_has_attr(main, "_w3c_share_rows"))
+    reticulate::py_run_string(.ws3ConstraintsPython)
+  main
+}
+
+.ws3RuleParams <- list(noHarvest = character(0), minAge = "minAge", rotation = "rotationAge",
+                       maxShareBelowAge = c("maxShare", "belowAge"))
+
+.ws3CheckRules <- function(rules) {
+  rules <- data.table::copy(data.table::as.data.table(rules))
+  miss <- setdiff(c("zoneLayer", "type"), names(rules))
+  if (length(miss)) stop("rules is missing column(s): ", paste(miss, collapse = ", "))
+  for (col in c("zoneLayer", "type")) data.table::set(rules, j = col, value = as.character(rules[[col]]))
+  bad <- setdiff(rules$type, names(.ws3RuleParams))
+  if (length(bad)) stop("rule type(s) not supported in ws3: ", paste(bad, collapse = ", "))
+  for (p in unique(unlist(.ws3RuleParams))) if (!p %in% names(rules)) rules[, (p) := NA_real_]
+  for (i in seq_len(nrow(rules))) for (p in .ws3RuleParams[[rules$type[i]]]) {
+    v <- rules[[p]][i]
+    if (is.na(v) || v <= 0 || (p == "maxShare" && v > 1))
+      stop("rule ", i, " (", rules$zoneLayer[i], ", ", rules$type[i], "): bad or missing ", p)
+  }
+  rules
+}
+
+.ws3ZoneThemeIndex <- function(fm, zoneTheme) {
+  n <- reticulate::py_to_r(fm$nthemes())
+  ti <- if (is.null(zoneTheme)) n else as.integer(zoneTheme)
+  if (ti < 1L || ti > n) stop("zoneTheme must be a theme number in 1..", n)
+  ti - 1L   # Python index
+}
+
+#' Zone-combination theme for a ws3 stand table
+#'
+#' @param standTable data.table, one row per stand (or pixel). Needs `pixelIndex` when `zones`
+#'   is a SpatRaster.
+#' @param zones either a SpatRaster with one named layer per zone (non-NA and non-zero inside),
+#'   read at `standTable$pixelIndex`, or a data.frame/matrix with one named logical (or 1/NA)
+#'   column per zone and one row per row of `standTable`.
+#' @param column name of the new column.
+#' @return a copy of `standTable` with `column`: the names of the zones the stand is in, joined
+#'   by "+" in the zones' order, or "none".
+ws3ZoneThemes <- function(standTable, zones, column = "zoneCombo") {
+  if (inherits(zones, "SpatRaster")) {
+    if (!"pixelIndex" %in% names(standTable)) stop("standTable needs pixelIndex to read zone layers")
+    m <- terra::values(zones, mat = TRUE)[standTable$pixelIndex, , drop = FALSE]
+    zoneNames <- names(zones)
+  } else {
+    m <- as.matrix(as.data.frame(zones))
+    zoneNames <- colnames(m)
+    if (nrow(m) != nrow(standTable)) stop("zones must have one row per row of standTable")
+  }
+  if (is.null(zoneNames) || anyNA(zoneNames) || any(!nzchar(zoneNames)) || anyDuplicated(zoneNames))
+    stop("zones must have unique, non-empty names")
+  if (any(grepl("+", zoneNames, fixed = TRUE)) || "none" %in% zoneNames)
+    stop("zone names must not contain '+' or be 'none'")
+  member <- matrix(!is.na(m) & m != 0, nrow = nrow(m))
+  ## one integer key per combination, then one string per distinct key
+  key <- as.vector(member %*% (2^(seq_along(zoneNames) - 1)))
+  ukey <- unique(key)
+  ustr <- vapply(ukey, function(k) {
+    z <- zoneNames[bitwAnd(as.integer(k), as.integer(2^(seq_along(zoneNames) - 1))) > 0]
+    if (length(z)) paste(z, collapse = "+") else "none"
+  }, character(1))
+  out <- data.table::copy(data.table::as.data.table(standTable))
+  data.table::set(out, j = column, value = ustr[match(key, ukey)])
+  out
+}
+
+#' Zone areas in a ws3 model
+#'
+#' @return named numeric: each zone's area in the period-0 inventory (every stand in the
+#'   zone, harvestable or not).
+ws3ZoneAreas <- function(fm, zones, zoneTheme = NULL) {
+  main <- .ws3ConstraintsPy()
+  ti <- .ws3ZoneThemeIndex(fm, zoneTheme)
+  vapply(zones, function(z) reticulate::py_to_r(main$`_w3c_zone_area`(fm, ti, z)), numeric(1))
+}
+
+#' Zones over their young-area limit at the start of a period
+#'
+#' @param fm ws3 ForestModel with the period-0 inventory loaded and a zone-combination theme.
+#' @param rules rules table; only `maxShareBelowAge` rules are checked.
+#' @param period ws3 period (1 = the loaded inventory). For later periods the inventory is aged
+#'   with no harvest: the young area that no plan can change.
+#' @param zoneAreas named numeric, zone areas; NULL computes them from `fm`.
+#' @param zoneTheme theme number holding the zone combination (default: the last theme).
+#' @return character vector of the zones (zoneLayer) whose area younger than belowAge exceeds
+#'   maxShare x the zone's area.
+ws3ZonesOverLimit <- function(fm, rules, period, zoneAreas = NULL, zoneTheme = NULL) {
+  rules <- .ws3CheckRules(rules)
+  share <- rules[type == "maxShareBelowAge"]
+  if (!nrow(share)) return(character(0))
+  main <- .ws3ConstraintsPy()
+  ti <- .ws3ZoneThemeIndex(fm, zoneTheme)
+  if (is.null(zoneAreas)) zoneAreas <- ws3ZoneAreas(fm, unique(share$zoneLayer), zoneTheme)
+  over <- vapply(seq_len(nrow(share)), function(i) {
+    young <- reticulate::py_to_r(main$`_w3c_young_unharvested`(fm, ti, share$zoneLayer[i],
+                                                              share$belowAge[i], as.integer(period)))
+    limit <- share$maxShare[i] * zoneAreas[[share$zoneLayer[i]]]
+    young > limit * (1 + 1e-9) + 1e-9
+  }, logical(1))
+  unique(share$zoneLayer[over])
+}
+
+#' Add harvest-constraint rules to a ws3 model
+#'
+#' Call after every development type exists and the period-0 inventory is loaded, and before
+#' `compile_actions()` / `add_problem()`. Sets the harvest action's operability of every
+#' development type from its zone combination, and returns the coefficient functions and
+#' `cgen_data` of the young-area share rows, to merge into `add_problem()`'s arguments.
+#'
+#' @param fm ws3 ForestModel.
+#' @param rules rules table (zoneLayer, type, minAge, maxShare, belowAge, rotationAge).
+#' @param zoneAreas named numeric, zone areas in ha (all stands, harvestable or not); NULL
+#'   computes them from `fm`.
+#' @param period ws3 periods in which a zone over its young-area limit is closed to harvest and
+#'   its share row dropped (see `ws3ZonesOverLimit()`); NULL = every period of the model.
+#' @param minHarvestAge global minimum harvest age (years).
+#' @param acode the harvest action.
+#' @param zoneTheme theme number holding the zone combination (default: the last theme).
+#' @return list: `coeffFuncs` and `cgenData` (Python dicts, unconverted, so period keys stay
+#'   integers), `operability` (data.table: zoneCombo, minAge (NA = never), closedPeriods) and
+#'   `overLimit` (data.table: zoneLayer, period).
+ws3AddConstraintRules <- function(fm, rules, zoneAreas = NULL, period = NULL, minHarvestAge = 0L,
+                                  acode = "clearcut", zoneTheme = NULL) {
+  rules <- .ws3CheckRules(rules)
+  main <- .ws3ConstraintsPy()
+  ti <- .ws3ZoneThemeIndex(fm, zoneTheme)
+  horizon <- reticulate::py_to_r(fm$horizon)
+  periods <- if (is.null(period)) seq_len(horizon) else as.integer(period)
+  combos <- unlist(reticulate::py_to_r(main$`_w3c_combos`(fm, ti)))
+  zonesIn <- function(combo) if (combo == "none") character(0) else strsplit(combo, "+", fixed = TRUE)[[1]]
+
+  share <- rules[type == "maxShareBelowAge"]
+  if (is.null(zoneAreas) && nrow(share)) zoneAreas <- ws3ZoneAreas(fm, unique(share$zoneLayer), zoneTheme)
+
+  ## zones over their limit, per period
+  overLimit <- data.table::rbindlist(lapply(periods, function(t) {
+    z <- ws3ZonesOverLimit(fm, share, t, zoneAreas, zoneTheme)
+    data.table(zoneLayer = as.character(z), period = rep(as.integer(t), length(z)))
+  }))
+  if (!nrow(overLimit)) overLimit <- data.table(zoneLayer = character(), period = integer())
+
+  ## operability per zone combination
+  oper <- data.table::rbindlist(lapply(combos, function(combo) {
+    zs <- zonesIn(combo)
+    zr <- rules[zoneLayer %in% zs]
+    minAge <- if (any(zr$type == "noHarvest")) NA_real_ else
+      ceiling(max(c(minHarvestAge, zr$minAge, zr$rotationAge), na.rm = TRUE))
+    closed <- sort(unique(overLimit[zoneLayer %in% zs]$period))
+    open <- setdiff(seq_len(horizon), closed)
+    main$`_w3c_set_operability`(fm, ti, combo, if (is.na(minAge)) NULL else as.integer(minAge),
+                                reticulate::r_to_py(as.list(as.integer(open))), acode)
+    data.table(zoneCombo = combo, minAge = minAge, closedPeriods = paste(closed, collapse = ","))
+  }))
+
+  ## young-area share rows
+  names <- character(0); tis <- list(); cs <- list(); belows <- list(); ubs <- list()
+  for (i in seq_len(nrow(share))) {
+    z <- share$zoneLayer[i]
+    inZ <- combos[vapply(combos, function(cb) z %in% zonesIn(cb), logical(1))]
+    if (!length(inZ)) next
+    tOpen <- setdiff(seq_len(horizon), overLimit[zoneLayer == z]$period)
+    names <- c(names, sprintf("share%02d_%s", i, gsub("[^A-Za-z0-9_]", "_", z)))
+    tis[[length(tis) + 1]] <- ti
+    cs[[length(cs) + 1]] <- as.list(inZ)
+    belows[[length(belows) + 1]] <- share$belowAge[i]
+    ub <- reticulate::py_dict(as.list(as.integer(tOpen)),
+                              as.list(rep(share$maxShare[i] * zoneAreas[[z]], length(tOpen))),
+                              convert = FALSE)
+    ubs[[length(ubs) + 1]] <- ub
+  }
+  rows <- main$`_w3c_share_rows`(as.list(names), tis, cs, belows, ubs)
+  list(coeffFuncs = reticulate::py_get_item(rows, 0L), cgenData = reticulate::py_get_item(rows, 1L), operability = oper[], overLimit = overLimit[])
+}
