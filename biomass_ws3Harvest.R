@@ -19,7 +19,11 @@ defineModule(sim, list(
     defineParameter("ws3MinHarvestAge", "integer", 40L,   0L, 300L,
                     "Minimum stand age eligible for harvest"),
     defineParameter("ws3Solver",        "character", "highs", NA, NA,
-                    "WS3 solver backend: highs, gurobi, or pulp")
+                    "WS3 solver backend: highs, gurobi, or pulp"),
+    defineParameter("ws3PeriodLength",  "integer", 10L,   1L, 100L,
+                    paste("Years per WS3 planning period, and between WS3 solves.",
+                          "A `.globals` value of the same name sets it, as for any parameter;",
+                          "use `.globals` when other modules (e.g. ws3Verify) read it too"))
   ),
   inputObjects = bindrows(
     expectsInput("cohortData",       "data.table", "LandR cohort data",          "Biomass_core"),
@@ -64,7 +68,7 @@ doEvent.biomass_ws3Harvest <- function(sim, eventTime, eventType) {
         model_path    = ws3ModelPath,
         base_year     = as.integer(P(sim)$ws3BaseYear),
         horizon       = as.integer(P(sim)$ws3Horizon),
-        period_length = as.integer(params(sim)$.globals$ws3PeriodLength)
+        period_length = as.integer(P(sim)$ws3PeriodLength)
       )
       # Register 3 placeholder themes (speciesCode, site_quality, ecoregion) before
       # adding any actions. nthemes() must equal len(dtype_key) = 3 or ws3 will
@@ -98,7 +102,7 @@ del _fm, _ws3fm_init
     },
     ws3Plan = {
       sim <- .ws3Plan(sim)
-      sim <- scheduleEvent(sim, time(sim) + params(sim)$.globals$ws3PeriodLength,
+      sim <- scheduleEvent(sim, time(sim) + P(sim)$ws3PeriodLength,
                            "biomass_ws3Harvest", "ws3Plan", eventPriority = 2)
     },
     harvest = {
@@ -123,7 +127,7 @@ del _fm, _ws3fm_init
   # earlier run for the harvest event to apply
   harvestPath <- file.path(outputPath(sim), "harvest")
   unlink(file.path(harvestPath, sprintf("clearcut_%d.tif",
-                                        time(sim) + seq_len(params(sim)$.globals$ws3PeriodLength) - 1)))
+                                        time(sim) + seq_len(P(sim)$ws3PeriodLength) - 1)))
 
   ws3 <- reticulate::import("ws3")
   fm  <- sim$.ws3fm
@@ -139,7 +143,7 @@ del _fm, _ws3fm_init
 
   # ── 3. Build inventory table ────────────────────────────────────────────────
   inv <- buildWs3Inventory(cd, pixelArea,
-    periodLength  = params(sim)$.globals$ws3PeriodLength,
+    periodLength  = P(sim)$ws3PeriodLength,
     minHarvestAge = P(sim)$ws3MinHarvestAge
   )
 
@@ -296,7 +300,7 @@ with open('%s', 'w') as _f:
   invRast <- buildInventoryRaster(
     cohortData    = cd,
     pixelGroupMap = sim$pixelGroupMap,
-    period_length = as.integer(params(sim)$.globals$ws3PeriodLength),
+    period_length = as.integer(P(sim)$ws3PeriodLength),
     base_year     = as.integer(time(sim)),
     out_dir       = outDir
   )
@@ -307,7 +311,7 @@ with open('%s', 'w') as _f:
   py_main$`_ws3_inv_path`      <- as.character(invRast$path)
   py_main$`_ws3_snk_path`      <- as.character(outDir)
   py_main$`_ws3_base_year`     <- as.integer(time(sim))
-  py_main$`_ws3_period_length` <- as.integer(params(sim)$.globals$ws3PeriodLength)
+  py_main$`_ws3_period_length` <- as.integer(P(sim)$ws3PeriodLength)
 
   reticulate::py_run_string("
 import ws3.common as _ws3c, ws3.spatial as _ws3s

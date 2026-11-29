@@ -39,11 +39,13 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 
 | Parameter | Default | Description |
 |---|---|---|
-| `ws3PeriodLength` | from `.globals` | Years between WS3 planning solves |
+| `ws3PeriodLength` | `10` | Years per WS3 planning period and between solves; a `.globals` value of the same name sets it |
 | `ws3Horizon` | `10` | Number of WS3 planning periods |
 | `ws3BaseYear` | `2011` | Calendar year for WS3 period 0 |
 | `ws3MinHarvestAge` | `40` | Minimum stand age eligible for harvest |
 | `ws3Solver` | `"highs"` | WS3 solver backend (`"highs"`, `"gurobi"`, or `"pulp"`) |
+
+When other ws3 modules in the simulation read the period length too (e.g. `ws3Verify`, which reads `.globals$ws3PeriodLength`), set `ws3PeriodLength` through `.globals` so they all use the same value.
 
 ### Events
 
