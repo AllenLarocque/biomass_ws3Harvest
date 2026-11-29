@@ -157,8 +157,10 @@ del _fm, _ws3fm_init
       if (isTRUE(P(sim)$writeDisturbanceTable)) {
         sim$.ws3PlanYear <- as.integer(time(sim))
         sim$.ws3DisturbedSincePlan <- integer()
-        ## applied rows already there: the plan sees their effect, so they do not count as "since"
-        sim$.ws3AppliedAtPlan <- appliedRowKeys(sim$appliedDisturbances)
+        ## the applied rows already there: the plan sees their effect, so they do not count as
+        ## "since the plan". The apply step replaces the object each year, so while it is still
+        ## this one, nothing new has been applied.
+        sim$.ws3AppliedAtPlan <- sim$appliedDisturbances
       }
       sim <- .ws3Plan(sim)
       sim <- scheduleEvent(sim, time(sim) + P(sim)$ws3PeriodLength,
@@ -170,10 +172,10 @@ del _fm, _ws3fm_init
       clearcutVals <- if (is.null(clearcut)) NULL else terra::values(clearcut, mat = FALSE)
       ## the year's planned rows, from the state before this module's own cut
       if (isTRUE(P(sim)$writeDisturbanceTable)) {
-        if (!is.null(sim$.ws3PlanYear))
+        if (!is.null(sim$.ws3PlanYear) &&
+            !identical(sim$appliedDisturbances, sim$.ws3AppliedAtPlan))
           sim$.ws3DisturbedSincePlan <- union(sim$.ws3DisturbedSincePlan,
-            disturbedByOtherSources(sim$appliedDisturbances, sim$.ws3PlanYear,
-                                    exclude = sim$.ws3AppliedAtPlan))
+            disturbedByOtherSources(sim$appliedDisturbances, sim$.ws3PlanYear))
         skips <- plannedSkips(clearcutCells(clearcutVals), sim$cohortData, sim$pixelGroupMap,
                               disturbedSincePlan = sim$.ws3DisturbedSincePlan,
                               disturbanceTable = sim$disturbanceTable, year = time(sim))

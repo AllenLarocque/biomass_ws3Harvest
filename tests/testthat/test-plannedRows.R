@@ -60,11 +60,6 @@ test_that("disturbedByOtherSources() keeps other sources' cells from the plan ye
   expect_identical(disturbedByOtherSources(applied, 2011), c(3L, 4L))
   expect_identical(disturbedByOtherSources(applied, 2012), 4L)
   expect_identical(disturbedByOtherSources(NULL, 2011), integer())
-  ## rows already there when the plan was made are left out; new rows on the same cell count
-  atPlan <- appliedRowKeys(appliedRows(c(3, 4), 2011, "fire"))
-  expect_identical(disturbedByOtherSources(applied, 2011, exclude = atPlan), 4L)
-  expect_identical(disturbedByOtherSources(appliedRows(c(3, 4), 2011, "fire"), 2011, exclude = atPlan),
-                   integer())
   expect_identical(disturbedByOtherSources(disturbanceTable::newDisturbanceTable("applied"), 2011), integer())
 })
 
@@ -318,31 +313,61 @@ test_that("a cell another source disturbed since the plan has no row; earlier or
   expect_identical(run$sim$.ws3DisturbedSincePlan, integer())
 })
 
-test_that("applied rows already there when the plan was made do not skip; rows applied after do", {
-  skip_if_not_installed("SpaDES.core")
-  skip_if_no_ws3_105()
-  ## another source's applied rows of the plan year on every cell, there before ws3Plan runs
-  atPlan <- appliedRows(1:100, 2011, "fire")
-  chosen <- NULL
+## Planned rows only, with `atPlan` as appliedDisturbances before ws3Plan runs; after 2011,
+## `newApplied(chosen)` (if given) replaces it, chosen = the first planned cell of 2013. To 2014.
+appliedRun <- function(atPlan, newApplied = NULL) {
+  chosen <- NA_integer_
   run <- toyRun(list(writeDisturbanceTable = TRUE, applyHarvest = FALSE),
                 objects = list(appliedDisturbances = atPlan), end = 2014, pauseAt = 2011,
                 between = function(sim) {
                   cells <- which(terra::values(terra::rast(file.path(SpaDES.core::outputPath(sim),
                     "harvest", "clearcut_2013.tif")), mat = FALSE) %in% 1)
                   chosen <<- cells[1]
-                  ## applied after the plan (in 2012): kept alongside the plan-time rows
-                  sim$appliedDisturbances <- rbind(sim$appliedDisturbances,
-                                                   appliedRows(chosen, 2012, "fire"))
+                  if (!is.null(newApplied)) sim$appliedDisturbances <- newApplied(chosen)
                   sim
                 })
-  expect_length(chosen, 1); expect_false(anyNA(chosen))
-  expectRowsExcept(run, 2011)
+  expect_false(is.na(chosen))
+  run$chosen <- chosen
+  run
+}
+skippedOneSinceMsg <- paste("biomass_ws3Harvest: year 2013: 1 planned cell(s) skipped",
+                            "(1 disturbed by another source since the plan)")
+
+test_that("applied rows there when the plan was made, unchanged since, skip nothing", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  ## another source's applied rows of the plan year on every cell
+  run <- appliedRun(appliedRows(1:100, 2011, "fire"))
+  for (y in 2011:2014) expectRowsExcept(run, y)
+  expect_identical(run$skipMessages, character())
+})
+
+test_that("a new applied object after the plan counts, even a row matching a plan-time row but for prescription", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  atPlan <- appliedRows(1:100, 2011, "fire")
+  run <- appliedRun(atPlan, function(chosen) {
+    row <- atPlan[pixelIndex == chosen]
+    row[, prescription := "rxFire"]
+    row
+  })
   expectRowsExcept(run, 2012)
-  expectRowsExcept(run, 2013, chosen)
+  expectRowsExcept(run, 2013, run$chosen)
   expectRowsExcept(run, 2014)
-  expect_identical(run$skipMessages, paste(
-    "biomass_ws3Harvest: year 2013: 1 planned cell(s) skipped",
-    "(1 disturbed by another source since the plan)"))
+  expect_identical(run$skipMessages, skippedOneSinceMsg)
+})
+
+test_that("duplicate rows in a new applied object still skip the cell", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  ## two rows identical to the cell's plan-time row (the same event recorded twice)
+  atPlan <- appliedRows(1:100, 2011, "fire")
+  run <- appliedRun(atPlan, function(chosen) {
+    rbind(atPlan[pixelIndex == chosen], atPlan[pixelIndex == chosen])
+  })
+  expectRowsExcept(run, 2013, run$chosen)
+  expectRowsExcept(run, 2014)
+  expect_identical(run$skipMessages, skippedOneSinceMsg)
 })
 
 test_that("a cell another source planned a whole-cell row for this year has no row", {

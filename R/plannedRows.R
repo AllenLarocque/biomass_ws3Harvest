@@ -40,22 +40,13 @@ clearcutCells <- function(clearcut) {
   which(!is.na(vals) & vals == 1)
 }
 
-# appliedRowKeys(): one string per applied disturbance row, identifying it by its contents
-appliedRowKeys <- function(applied) {
-  if (is.null(applied) || !nrow(applied)) return(character())
-  cols <- intersect(c("year", "pixelIndex", "source", "type", "speciesCode", "age", "severity",
-                      "removedB"), names(applied))
-  do.call(paste, c(lapply(cols, function(cl) as.character(applied[[cl]])), sep = "\r"))
-}
-
 # disturbedByOtherSources(): cells of applied disturbance rows (disturbanceTableColumns("applied"),
 # e.g. disturbanceApply_LandR's appliedDisturbances) from a source other than this module, in
-# year `sinceYear` or later, leaving out the rows whose appliedRowKeys() are in `exclude` (the rows
-# already there when the plan was made, which the plan saw). NULL or an empty table gives integer(0).
-disturbedByOtherSources <- function(applied, sinceYear, exclude = character()) {
+# year `sinceYear` or later. NULL or an empty table gives integer(0).
+disturbedByOtherSources <- function(applied, sinceYear) {
   if (is.null(applied) || !nrow(applied)) return(integer())
   keep <- !is.na(applied$source) & applied$source != .bwhSource &
-    !is.na(applied$year) & applied$year >= sinceYear & !(appliedRowKeys(applied) %in% exclude)
+    !is.na(applied$year) & applied$year >= sinceYear
   sort(unique(as.integer(applied$pixelIndex[keep])))
 }
 
