@@ -22,21 +22,24 @@ toyLandscape <- function() {
 ## Run the module from 2011 to `end`. `moduleParams` are added to the module's parameters,
 ## `objects` to (or in place of) the toy objects. With `pauseAt` and `between`, the run stops after
 ## year `pauseAt`, `between(sim)` returns the simList to continue with, and the run goes on to `end`.
-## Returns list(sim, outputPath, cuts, skipMessages, warnings): cuts are the cells of each year's
+## Returns list(sim, outputPath, cuts, skipMessages, warnings, messages): cuts are the cells of each year's
 ## clearcut_<year>.tif; skipMessages the module's "planned cell(s) skipped" messages; warnings every
-## warning the run gave (other messages are dropped). A run that finishes expects no warning
+## warning the run gave; messages every message (not shown). A run that finishes expects no warning
 ## except those matching the regular expression `allowWarnings`.
 toyRun <- function(moduleParams = list(), params = list(), objects = list(), end = 2021,
                    modulePath = bwhModulePath(), pauseAt = NULL, between = NULL,
                    allowWarnings = NULL) {
   withr::local_options(spades.useRequire = FALSE, spades.moduleCodeChecks = FALSE)
   params$biomass_ws3Harvest <- modifyList(list(ws3Horizon = 2L, ws3BaseYear = 2011L), moduleParams)
-  objs <- modifyList(toyLandscape(), objects)
+  objs <- toyLandscape()
+  objs[names(objects)] <- objects   # whole objects replaced, not merged element by element
   out <- tempfile("bwhOut")
   skipMessages <- character()
+  msgs <- character()
   warns <- character()
   collect <- function(expr) withCallingHandlers(expr,
     message = function(m) {
+      msgs <<- c(msgs, conditionMessage(m))
       if (grepl("planned cell\\(s\\) skipped", conditionMessage(m)))
         skipMessages <<- c(skipMessages, sub("^.*(biomass_ws3Harvest: year)", "\\1",
                                              trimws(conditionMessage(m))))   # drop SpaDES's prefix
@@ -65,7 +68,8 @@ toyRun <- function(moduleParams = list(), params = list(), objects = list(), end
   })
   unexpected <- if (is.null(allowWarnings)) warns else warns[!grepl(allowWarnings, warns)]
   testthat::expect_identical(unexpected, character(), label = "unexpected warnings of the toy run")
-  list(sim = sim, outputPath = out, cuts = cuts, skipMessages = skipMessages, warnings = warns)
+  list(sim = sim, outputPath = out, cuts = cuts, skipMessages = skipMessages, warnings = warns,
+       messages = msgs)
 }
 
 ## What a default run leaves: the objects the module changes, and the harvest rasters

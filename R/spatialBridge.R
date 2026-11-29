@@ -122,9 +122,14 @@ def _ws3_exact_age(fr):
 #   outDir       folder to write the rasters into
 #   baseYear     calendar year of the period's first year
 #   periodLength years per period
+#   cellArea     NULL (default), or the area in hectares ForestRaster counts per cell. NULL keeps
+#                ws3's own, (x resolution in m)^2; pass the area the LP inventory used per cell.
 #
 # Returns the ws3.spatial.ForestRaster, invisibly.
-ws3AllocateSpatial <- function(fm, hdtTable, invPath, outDir, baseYear, periodLength) {
+ws3AllocateSpatial <- function(fm, hdtTable, invPath, outDir, baseYear, periodLength,
+                               cellArea = NULL) {
+  if (!is.null(cellArea) && !(length(cellArea) == 1L && is.finite(cellArea) && cellArea > 0))
+    stop("ws3AllocateSpatial: cellArea must be NULL or one positive number")
   py_main <- reticulate::import_main()
   py_main$`_ws3fm`             <- fm
   py_main$`_ws3_hdt_table`     <- reticulate::r_to_py(hdtTable)
@@ -169,6 +174,7 @@ _fr = _ws3s.ForestRaster(
 )
 ")
   fr <- reticulate::py_eval("_fr", convert = FALSE)
+  if (!is.null(cellArea)) reticulate::py_set_attr(fr, "_pixel_area", as.numeric(cellArea))
   ws3ExactAgeAllocation(fr)
   reticulate::py_run_string("_fr.allocate_schedule(mask=tuple(['?'] * _ws3fm.nthemes()), sda_mode='randblk', nthresh=1)")
   invisible(fr)

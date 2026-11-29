@@ -46,6 +46,22 @@ defineModule(sim, list(
     defineParameter("harvestPrescription", "character", NA_character_, NA, NA,
                     paste("Value of the `prescription` column of the planned rows. Only used when",
                           "`writeDisturbanceTable` is TRUE")),
+    defineParameter("useStandInventory", "logical", FALSE, NA, NA,
+                    paste("If TRUE, `ws3Plan` builds the stands from `standInventory` instead of from",
+                          "the largest cohort of each pixel group: the stand is the inventory's",
+                          "`standID`, its age and species are the inventory's `age` and",
+                          "`leadingSpecies`. Ecoregion and site quality still come from `cohortData`",
+                          "(the leading species' cohorts in the pixel's pixel group). The inventory's",
+                          "`year` must be the year of the plan, so `planPriority` must be after the",
+                          "module that builds it. Pixels with NA `age` or `leadingSpecies`, or absent",
+                          "from it, are not planned; an inventory with nothing to plan plans no harvest",
+                          "(with a message). Stricter than simpleHarvestPlanning in two ways: every",
+                          "pixel of a stand must have the same age, leading species, ecoregion and site",
+                          "quality, and an inventory pixel with no cohort of its leading species (or no",
+                          "pixel group) stops the run. standIDs may be any integers (positive ones are ws3's block IDs; if any is <= 0, all get block IDs 1..n).",
+                          "Areas: every planned cell counts as the mean true cell area of the planned",
+                          "cells (terra::cellSize(transform = TRUE)), in the LP and in the spatial",
+                          "allocation alike; FALSE keeps ws3's (x resolution)^2 per cell")),
     defineParameter("planPriority", "numeric", 2, NA, NA,
                     paste("Event priority of `ws3Plan` (lower runs earlier within a year). The default",
                           "runs after biomass_yieldTablesWS3's curve update (priority 1); set it after",
@@ -62,6 +78,10 @@ defineModule(sim, list(
     expectsInput("species",          "data.table", "Species parameters",         "Biomass_borealDataPrep"),
     expectsInput("speciesEcoregion", "data.table", "Species x ecoregion params", "Biomass_borealDataPrep"),
     expectsInput("ws3YieldCurves",   "list",       "Yield curves per dev type",  "biomass_yieldTablesWS3"),
+    expectsInput("standInventory",   "data.table",
+                 paste("Optional; read only when `useStandInventory` is TRUE. One row per forested",
+                       "pixel for one year: pixelIndex, standID, year, age, leadingSpecies (other",
+                       "columns, e.g. stratum, curveID and volume, are not used)"), NA),
     expectsInput("disturbanceTable", "data.table",
                  paste("Optional. Table of disturbance rows shared between modules. Planned rows are",
                        "appended to it when `writeDisturbanceTable` is TRUE; created if absent"), NA),
@@ -214,17 +234,41 @@ del _fm, _ws3fm_init
   ws3 <- reticulate::import("ws3")
   fm  <- sim$.ws3fm
 
-  # ── 1. Derive pixel areas ───────────────────────────────────────────────────
-  pixelArea <- ws3PixelArea(sim$pixelGroupMap)
-
-  # ── 2. Bin site quality (use max maxANPP across ecoregions per species as ceiling) ──
+  # ── 1. Bin site quality (use max maxANPP across ecoregions per species as ceiling) ──
   speciesMaxANPP <- sim$speciesEcoregion[, .(globalMaxANPP = max(maxANPP, na.rm = TRUE)),
                                           by = speciesCode]
   cd <- binSiteQuality(sim$cohortData, sim$speciesEcoregion, speciesMaxANPP,
                        bins = c(0.33, 0.67))
 
+  # ── 2. Stands and the map of their cells ────────────────────────────────────
+  # By default the cohorts and pixel groups: buildWs3Inventory() and buildInventoryRaster() take
+  # each pixel group's largest cohort. With useStandInventory, one row per inventory stand (a
+  # largest-cohort row already) and a map of standIDs in place of the pixel group map.
+  # With the inventory, every cell counts as the mean true cell area (cellArea), in the LP and in
+  # the spatial allocation; by default ws3's (x resolution)^2 (cellArea NULL).
+  stands   <- cd
+  standMap <- sim$pixelGroupMap
+  cellArea <- NULL
+  if (isTRUE(P(sim)$useStandInventory)) {
+    if (is.null(sim$standInventory))
+      stop("useStandInventory is TRUE but standInventory is not supplied")
+    px <- inventoryPixels(sim$standInventory, sim$pixelGroupMap, year = time(sim))
+    if (nrow(px) == 0L) {
+      message("biomass_ws3Harvest: standInventory has no pixels to plan at year ", time(sim),
+              " — no harvest this period")
+      sim$ws3HarvestSchedule <- NULL
+      return(sim)
+    }
+    stands    <- standsFromInventory(px, cd, sim$pixelGroupMap)
+    standMap  <- standMapFromInventory(px, sim$pixelGroupMap)
+    pixelArea <- ws3StandArea(standMap)
+    cellArea  <- attr(pixelArea, "cellArea_ha")
+  } else {
+    pixelArea <- ws3PixelArea(standMap)
+  }
+
   # ── 3. Build inventory table ────────────────────────────────────────────────
-  inv <- buildWs3Inventory(cd, pixelArea,
+  inv <- buildWs3Inventory(stands, pixelArea,
     periodLength  = P(sim)$ws3PeriodLength,
     minHarvestAge = P(sim)$ws3MinHarvestAge
   )
@@ -380,8 +424,8 @@ with open('%s', 'w') as _f:
   dir.create(outDir, showWarnings = FALSE, recursive = TRUE)
 
   invRast <- buildInventoryRaster(
-    cohortData    = cd,
-    pixelGroupMap = sim$pixelGroupMap,
+    cohortData    = stands,
+    pixelGroupMap = standMap,
     period_length = as.integer(P(sim)$ws3PeriodLength),
     base_year     = as.integer(time(sim)),
     out_dir       = outDir
@@ -389,7 +433,8 @@ with open('%s', 'w') as _f:
 
   ws3AllocateSpatial(fm, invRast$hdt_table, invRast$path, outDir,
                      baseYear     = as.integer(time(sim)),
-                     periodLength = as.integer(P(sim)$ws3PeriodLength))
+                     periodLength = as.integer(P(sim)$ws3PeriodLength),
+                     cellArea     = cellArea)
 
   # ── 7. Record schedule for reporting ────────────────────────────────────────
   # compile_product(t, 'vol', acode='clearcut') reads fm.applied_actions[t]
