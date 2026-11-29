@@ -51,12 +51,14 @@ applyClearcut <- function(harvestRast, cohortData, pixelGroupMap) {
 }
 
 # applyHarvestYear(): apply the clearcut raster ws3 allocated to `year`, if there is one.
+# With apply = FALSE, the raster is read but cohortData and pixelGroupMap are returned unchanged.
 # Returns list(cohortData, pixelGroupMap, harvestRast), or NULL when there is no raster.
-applyHarvestYear <- function(year, harvestPath, cohortData, pixelGroupMap) {
+applyHarvestYear <- function(year, harvestPath, cohortData, pixelGroupMap, apply = TRUE) {
   tifPath <- file.path(harvestPath, sprintf("clearcut_%d.tif", as.integer(year)))
   if (!file.exists(tifPath)) return(NULL)
   harvestRast <- terra::rast(tifPath)
-  out <- applyHarvestAction("clearcut", harvestRast, cohortData, pixelGroupMap)
+  out <- if (isTRUE(apply)) applyHarvestAction("clearcut", harvestRast, cohortData, pixelGroupMap) else
+    list(cohortData = cohortData, pixelGroupMap = pixelGroupMap)
   out$harvestRast <- harvestRast
   out
 }
