@@ -37,24 +37,67 @@ test_that("plannedRowsFromAllocation() drops skipCells, and gives the full schem
   }
 })
 
-test_that("resetCells() finds cells with no cohorts, or whose oldest cohort is younger than at the plan", {
+appliedRows <- function(pixelIndex, year, source) {
+  n <- length(pixelIndex)
+  rbind(disturbanceTable::newDisturbanceTable("applied"), data.table::data.table(
+    year = as.integer(year), pixelIndex = as.integer(pixelIndex), speciesCode = "Pice_mar",
+    ageMin = NA_integer_, ageMax = NA_integer_, severity = 0.4, severityBasis = "biomass",
+    type = "fire", source = source, stage = "applied", prescription = NA_character_,
+    age = 50L, removedB = 100))
+}
+
+plannedRowsOther <- function(pixelIndex, year, source = "other", severity = 1, speciesCode = NA_character_) {
+  rbind(disturbanceTable::newDisturbanceTable("planned"), data.table::data.table(
+    year = as.integer(year), pixelIndex = as.integer(pixelIndex), speciesCode = speciesCode,
+    ageMin = NA_integer_, ageMax = NA_integer_, severity = severity, severityBasis = "biomass",
+    type = "clearcut", source = source, stage = "planned", prescription = NA_character_))
+}
+
+test_that("disturbedByOtherSources() keeps other sources' cells from the plan year on", {
+  skip_if_not_installed("disturbanceTable")
+  applied <- rbind(appliedRows(c(3, 4), 2011, "fire"), appliedRows(5, 2010, "fire"),
+                   appliedRows(6, 2012, "biomass_ws3Harvest"), appliedRows(4, 2012, "fire"))
+  expect_identical(disturbedByOtherSources(applied, 2011), c(3L, 4L))
+  expect_identical(disturbedByOtherSources(applied, 2012), 4L)
+  expect_identical(disturbedByOtherSources(NULL, 2011), integer())
+  expect_identical(disturbedByOtherSources(disturbanceTable::newDisturbanceTable("applied"), 2011), integer())
+})
+
+test_that("plannedWholeCellByOthers() keeps only other sources' whole-cell rows of the year", {
+  skip_if_not_installed("disturbanceTable")
+  dt <- rbind(plannedRowsOther(1, 2015), plannedRowsOther(2, 2016),
+              plannedRowsOther(3, 2015, source = "biomass_ws3Harvest"),
+              plannedRowsOther(4, 2015, severity = 0.5),
+              plannedRowsOther(5, 2015, speciesCode = "Pice_mar"))
+  expect_identical(plannedWholeCellByOthers(dt, 2015), 1L)
+  expect_identical(plannedWholeCellByOthers(NULL, 2015), integer())
+})
+
+test_that("plannedSkips() skips on disturbance evidence only, never on senescence", {
+  skip_if_not_installed("disturbanceTable")
   pgm <- mock_pixelGroupMap()               # cells 1-2 group 1, 3-4 group 2, 5-6 group 3, 7-9 NA
-  cd <- mock_cohortData_binned()            # oldest: group 1 50, group 2 80, group 3 10
-  planAge <- standAgeByCell(cd, pgm)
-  expect_identical(planAge, c(50L, 50L, 80L, 80L, 10L, 10L, NA, NA, NA))
-  expect_identical(resetCells(planAge, cd, pgm), integer())
-  ## growth since the plan: nothing reset
-  cdOlder <- data.table::copy(cd)[, age := age + 5L]
-  expect_identical(resetCells(planAge, cdOlder, pgm), integer())
-  ## cell 1 emptied (group 0), cell 3 burned and regenerated (new group 4, age 2),
-  ## cell 5's group lost its cohorts, cell 7 newly forested (no plan age: not a planned cell)
+  cd <- mock_cohortData_binned()
+  ## nothing happened, or the oldest cohort of group 1 died (only the 30-year one left): no skip
+  expect_identical(nrow(plannedSkips(1:6, cd, pgm, year = 2015)), 0L)
+  cdSenesced <- cd[!(pixelGroup == 1L & age == 50L)]
+  expect_identical(nrow(plannedSkips(1:6, cdSenesced, pgm, year = 2015)), 0L)
+  ## cell 1 emptied (group 0), cell 7 NA, group 3 lost its cohorts (cells 5, 6)
   pgmNow <- pgm
-  pgmNow[1] <- 0L; pgmNow[3] <- 4L; pgmNow[7] <- 4L
-  cdNow <- rbind(cdOlder[pixelGroup != 3L],
-                 data.table::data.table(pixelGroup = 4L, speciesCode = "Pice_mar",
-                                        ecoregionGroup = "ECO_1", age = 2L, B = 10L,
-                                        aNPPAct = 1L, mortality = 0L, site_quality = "low"))
-  expect_identical(resetCells(planAge, cdNow, pgmNow), c(1L, 3L, 5L, 6L))
+  pgmNow[1] <- 0L
+  sk <- plannedSkips(c(1:7), cd[pixelGroup != 3L], pgmNow,
+                     disturbedSincePlan = c(2L, 5L, 9L),
+                     disturbanceTable = rbind(plannedRowsOther(3, 2015), plannedRowsOther(2, 2015),
+                                              plannedRowsOther(4, 2014)),
+                     year = 2015)
+  expect_identical(sk$pixelIndex, c(1L, 5L, 6L, 7L, 2L, 3L))
+  expect_identical(sk$reason, c(rep("no cohorts", 4), "disturbed by another source since the plan",
+                                "planned by another source this year"))
+  ## only the year's planned cells are looked at
+  expect_identical(nrow(plannedSkips(c(3L, 4L), cd, pgmNow, disturbedSincePlan = 9L, year = 2015)), 0L)
+  expect_identical(skipMessage(sk, 2015), paste0(
+    "biomass_ws3Harvest: year 2015: 6 planned cell(s) skipped (4 no cohorts, ",
+    "1 disturbed by another source since the plan, 1 planned by another source this year)"))
+  expect_null(skipMessage(sk[0], 2015))
 })
 
 ## ── module metadata ─────────────────────────────────────────────────────────
@@ -83,14 +126,23 @@ test_that("defaults unchanged: the same objects, rasters and events as before th
   ## made with the module before these parameters; see fixtures/make_defaultRun_base.R
   ref <- readRDS(file.path("fixtures", "defaultRun_base.rds"))
   expect_gt(sum(lengths(ref$cuts)), 0)
+  sameAsRef <- function(run) {
+    st <- toyRunState(run)
+    exact <- setdiff(names(ref), "ws3HarvestSchedule")   # cells, maps, cohorts, events
+    expect_identical(st[exact], ref[exact])
+    expect_identical(st$ws3HarvestSchedule$period, ref$ws3HarvestSchedule$period)
+    expect_equal(st$ws3HarvestSchedule$vol_harvested, ref$ws3HarvestSchedule$vol_harvested,
+                 tolerance = 1e-6)   # solver output
+    expect_identical(run$warnings, character())
+    expect_identical(run$skipMessages, character())
+  }
   run <- toyRun()
-  expect_identical(toyRunState(run), ref)
+  sameAsRef(run)
   expect_null(run$sim$disturbanceTable)
   ## explicit defaults give the same
-  runExplicit <- toyRun(list(writeDisturbanceTable = FALSE, applyHarvest = TRUE,
-                             harvestPrescription = NA_character_, planPriority = 2,
-                             harvestPriority = 2.5))
-  expect_identical(toyRunState(runExplicit), ref)
+  sameAsRef(toyRun(list(writeDisturbanceTable = FALSE, applyHarvest = TRUE,
+                        harvestPrescription = NA_character_, planPriority = 2,
+                        harvestPriority = 2.5)))
   ## a table supplied by another module is left as it was
   existing <- disturbanceTable::newDisturbanceTable("planned")
   existing <- rbind(existing, data.table::data.table(
@@ -108,6 +160,17 @@ test_that("planPriority and harvestPriority set the event priorities", {
   ev <- data.table::as.data.table(SpaDES.core::completed(run$sim))
   expect_identical(unique(ev[eventType == "ws3Plan", eventPriority]), 2.25)
   expect_identical(unique(ev[eventType == "harvest", eventPriority]), 2.75)
+})
+
+test_that("planPriority must be below harvestPriority, both single finite numbers", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  for (bad in list(list(planPriority = 3, harvestPriority = 2.5),
+                   list(planPriority = 2.5, harvestPriority = 2.5),
+                   list(planPriority = NA_real_),
+                   list(harvestPriority = c(2.5, 3)))) {
+    expect_error(toyRun(bad, end = 2011), "planPriority and harvestPriority")
+  }
 })
 
 test_that("writeDisturbanceTable without applyHarvest: each year's rows are its clearcut cells, cohorts untouched", {
@@ -154,31 +217,106 @@ test_that("an empty year writes no rows, and the table exists with the full sche
   expect_identical(run$sim$disturbanceTable, disturbanceTable::newDisturbanceTable("planned"))
 })
 
-test_that("cells emptied or reset between planning and their year have no row", {
-  skip_if_not_installed("SpaDES.core")
-  skip_if_no_ws3_105()
-  chosen <- list()
+## Run with planned rows only, pausing after 2011 to change the state with `change(sim, cutsOf)`,
+## where cutsOf(year) gives the cells of that year's clearcut raster; on to `end`
+pausedRun <- function(change, end = 2014) {
   between <- function(sim) {
     cutsOf <- function(y) which(terra::values(terra::rast(file.path(
       SpaDES.core::outputPath(sim), "harvest", sprintf("clearcut_%d.tif", y))), mat = FALSE) %in% 1)
-    chosen$emptied <<- cutsOf(2013)[1]
-    chosen$reset   <<- cutsOf(2014)[1]
+    change(sim, cutsOf)
+  }
+  toyRun(list(writeDisturbanceTable = TRUE, applyHarvest = FALSE),
+         end = end, pauseAt = 2011, between = between)
+}
+
+## the year's planned cells all have a row, except `skipped`
+expectRowsExcept <- function(run, year, skipped = integer()) {
+  dt <- run$sim$disturbanceTable[source == "biomass_ws3Harvest"]
+  expect_true(all(skipped %in% run$cuts[[as.character(year)]]))   # the test chose planned cells
+  yr <- as.integer(year)
+  expect_identical(sort(dt$pixelIndex[dt$year == yr]),
+                   sort(setdiff(run$cuts[[as.character(year)]], skipped)))
+}
+
+test_that("a cell emptied between planning and its year has no row, with a message", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  chosen <- NULL
+  run <- pausedRun(function(sim, cutsOf) {
+    chosen <<- cutsOf(2013)[1]
     pg <- terra::values(sim$pixelGroupMap, mat = FALSE)
-    pg[chosen$emptied] <- 0L                                      # e.g. cut by another module
-    pg[chosen$reset]   <- 5L                                      # burned and regenerated
+    pg[chosen] <- 0L                                              # e.g. cut by another module
+    sim$pixelGroupMap <- terra::setValues(sim$pixelGroupMap, pg)
+    sim
+  })
+  expect_length(chosen, 1)
+  expectRowsExcept(run, 2013, chosen)
+  expectRowsExcept(run, 2012)
+  expectRowsExcept(run, 2014)
+  expect_identical(run$skipMessages,
+                   "biomass_ws3Harvest: year 2013: 1 planned cell(s) skipped (1 no cohorts)")
+})
+
+test_that("senescence is not a disturbance: a cell whose oldest cohort died still gets its row", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  chosen <- NULL
+  run <- pausedRun(function(sim, cutsOf) {
+    chosen <<- cutsOf(2013)[1]
+    ## its old cohort died; a young one is left (a new pixel group for that cell)
+    pg <- terra::values(sim$pixelGroupMap, mat = FALSE)
+    pg[chosen] <- 9L
     sim$pixelGroupMap <- terra::setValues(sim$pixelGroupMap, pg)
     sim$cohortData <- rbind(sim$cohortData, data.table::data.table(
-      pixelGroup = 5L, speciesCode = "Pice_mar", ecoregionGroup = "E1", age = 1L, B = 10L))
+      pixelGroup = 9L, speciesCode = "Pice_mar", ecoregionGroup = "E1", age = 5L, B = 10L))
     sim
-  }
-  run <- toyRun(list(writeDisturbanceTable = TRUE, applyHarvest = FALSE),
-                end = 2014, pauseAt = 2011, between = between)
-  dt <- run$sim$disturbanceTable
-  expect_length(chosen$emptied, 1); expect_false(is.na(chosen$emptied))
-  expect_length(chosen$reset, 1); expect_false(is.na(chosen$reset))
-  expect_false(chosen$emptied %in% dt[year == 2013L, pixelIndex])
-  expect_false(chosen$reset %in% dt[year == 2014L, pixelIndex])
-  expect_identical(sort(dt[year == 2013L, pixelIndex]), sort(setdiff(run$cuts[["2013"]], chosen$emptied)))
-  expect_identical(sort(dt[year == 2014L, pixelIndex]), sort(setdiff(run$cuts[["2014"]], chosen$reset)))
-  expect_identical(sort(dt[year == 2012L, pixelIndex]), sort(run$cuts[["2012"]]))
+  })
+  expect_length(chosen, 1)
+  expectRowsExcept(run, 2013)
+  expect_true(chosen %in% run$sim$disturbanceTable[year == 2013L, pixelIndex])
+  expect_identical(run$skipMessages, character())
+})
+
+test_that("a cell another source disturbed since the plan has no row; earlier or own rows do not count", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  chosen <- list()
+  run <- pausedRun(function(sim, cutsOf) {
+    chosen$fire   <<- cutsOf(2013)[1]   # burned in the plan year: skipped
+    chosen$old    <<- cutsOf(2013)[2]   # burned before the plan: not skipped
+    chosen$own    <<- cutsOf(2014)[1]   # this module's own applied row: not skipped
+    sim$appliedDisturbances <- rbind(appliedRows(chosen$fire, 2011, "fire"),
+                                     appliedRows(chosen$old, 2010, "fire"),
+                                     appliedRows(chosen$own, 2011, "biomass_ws3Harvest"))
+    sim
+  }, end = 2021)
+  expect_length(unlist(chosen), 3)
+  expectRowsExcept(run, 2013, chosen$fire)
+  expectRowsExcept(run, 2014)
+  expectRowsExcept(run, 2012)
+  expect_identical(run$skipMessages, paste(
+    "biomass_ws3Harvest: year 2013: 1 planned cell(s) skipped",
+    "(1 disturbed by another source since the plan)"))
+  ## the 2021 plan starts a new collection: the 2011 fire is before it
+  expect_identical(run$sim$.ws3PlanYear, 2021L)
+  expect_identical(run$sim$.ws3DisturbedSincePlan, integer())
+})
+
+test_that("a cell another source planned a whole-cell row for this year has no row", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  chosen <- list()
+  run <- pausedRun(function(sim, cutsOf) {
+    chosen$whole   <<- cutsOf(2013)[1]
+    chosen$partial <<- cutsOf(2013)[2]
+    sim$disturbanceTable <- rbind(sim$disturbanceTable,
+                                  plannedRowsOther(chosen$whole, 2013, source = "fire"),
+                                  plannedRowsOther(chosen$partial, 2013, source = "fire", severity = 0.5))
+    sim
+  })
+  expect_length(unlist(chosen), 2)
+  expectRowsExcept(run, 2013, chosen$whole)
+  expect_identical(run$skipMessages, paste(
+    "biomass_ws3Harvest: year 2013: 1 planned cell(s) skipped",
+    "(1 planned by another source this year)"))
 })

@@ -50,15 +50,19 @@ applyClearcut <- function(harvestRast, cohortData, pixelGroupMap) {
   list(cohortData = cohortData[pixelGroup %in% pgVals], pixelGroupMap = pixelGroupMap)
 }
 
-# applyHarvestYear(): apply the clearcut raster ws3 allocated to `year`, if there is one.
-# With apply = FALSE, the raster is read but cohortData and pixelGroupMap are returned unchanged.
-# Returns list(cohortData, pixelGroupMap, harvestRast), or NULL when there is no raster.
-applyHarvestYear <- function(year, harvestPath, cohortData, pixelGroupMap, apply = TRUE) {
+# readHarvestYear(): the clearcut raster ws3 allocated to `year`, or NULL when there is none
+readHarvestYear <- function(year, harvestPath) {
   tifPath <- file.path(harvestPath, sprintf("clearcut_%d.tif", as.integer(year)))
   if (!file.exists(tifPath)) return(NULL)
-  harvestRast <- terra::rast(tifPath)
-  out <- if (isTRUE(apply)) applyHarvestAction("clearcut", harvestRast, cohortData, pixelGroupMap) else
-    list(cohortData = cohortData, pixelGroupMap = pixelGroupMap)
+  terra::rast(tifPath)
+}
+
+# applyHarvestYear(): apply the clearcut raster ws3 allocated to `year`, if there is one.
+# Returns list(cohortData, pixelGroupMap, harvestRast), or NULL when there is no raster.
+applyHarvestYear <- function(year, harvestPath, cohortData, pixelGroupMap) {
+  harvestRast <- readHarvestYear(year, harvestPath)
+  if (is.null(harvestRast)) return(NULL)
+  out <- applyHarvestAction("clearcut", harvestRast, cohortData, pixelGroupMap)
   out$harvestRast <- harvestRast
   out
 }

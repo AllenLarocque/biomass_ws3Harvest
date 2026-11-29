@@ -27,12 +27,13 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep` |
 | `ws3YieldCurves` | named list | `biomass_yieldTablesWS3` |
 | `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
+| `appliedDisturbances` | `data.table` | Optional; the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
 
 ### Output Objects
 
 | Object | Class | Description |
 |---|---|---|
-| `rstCurrentHarvest` | `SpatRaster` | Harvest disturbance raster (consumed by `Biomass_core`) |
+| `rstCurrentHarvest` | `SpatRaster` | The year's planned clearcut raster (1/NA), or NULL; cut by this module only when `applyHarvest = TRUE` |
 | `cohortData` | `data.table` | Harvested cohorts zeroed (`B = 0`, `mortality = original B`) |
 | `ws3HarvestSchedule` | `data.table` | Full WS3 solution for the period (for reporting) |
 | `disturbanceTable` | `data.table` | Only with `writeDisturbanceTable = TRUE`: each year's planned rows appended |
@@ -70,10 +71,17 @@ clearcut, with `speciesCode`, `ageMin` and `ageMax` NA (every cohort), `severity
 `severityBasis = "biomass"`, `type = "clearcut"`, `source = "biomass_ws3Harvest"`, `stage = "planned"` and
 `prescription = harvestPrescription`. A year with no cut appends nothing; the table exists, with every column.
 
-The period is planned at once but written one year at a time, so cells reset since the plan are skipped:
-a cell gets no row if it has no cohorts now (NA, pixel group 0, or a pixel group without cohorts), or if its
-oldest cohort is younger than when the period was planned (the stand was killed and regenerated, e.g. burned).
-Pixel group numbers are not compared, because LandR renumbers them as cohorts grow.
+The period is planned at once but written one year at a time. A planned cell gets no row only on evidence of a
+disturbance since the plan, never because the stand changed by growth or senescence:
+
+| Reason | Evidence |
+|---|---|
+| no cohorts | the cell has no cohorts now (NA, pixel group 0, or a pixel group without cohorts) |
+| disturbed by another source since the plan | a row of `appliedDisturbances` (e.g. from `disturbanceApply_LandR`) from another source hit the cell in the plan year or later; collected at each `harvest` event, restarted at each `ws3Plan` |
+| planned by another source this year | another source has a planned whole-cell row (severity 1, `speciesCode`, `ageMin`, `ageMax` NA) for the cell this year in `disturbanceTable` |
+
+Each year with skips, a message gives their number by reason. The skips limit only the planned rows: with
+`applyHarvest = TRUE` the module's own cut is the whole year's raster.
 
 To have another module apply the plan (e.g. `disturbanceApply_LandR`), set `writeDisturbanceTable = TRUE`,
 `applyHarvest = FALSE`, and `harvestPriority` below that module's apply priority.
@@ -85,7 +93,8 @@ biomass_ws3Harvest/
 ├── biomass_ws3Harvest.R     # SpaDES module definition + doEvent dispatcher
 └── R/
     ├── inventoryBridge.R    # buildWs3Inventory(): cohortData → WS3 area table
-    ├── harvestBridge.R      # applyClearcut(), applyHarvestSchedule()
+    ├── harvestBridge.R      # applyClearcut(), applyHarvestYear()
+    ├── plannedRows.R        # planned rows for disturbanceTable, and which planned cells to skip
     └── actionDispatch.R     # extensible action registry (clearcut; partial cut slot ready)
 ```
 

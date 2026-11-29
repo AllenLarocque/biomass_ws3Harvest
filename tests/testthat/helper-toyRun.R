@@ -22,31 +22,46 @@ toyLandscape <- function() {
 ## Run the module from 2011 to `end`. `moduleParams` are added to the module's parameters,
 ## `objects` to (or in place of) the toy objects. With `pauseAt` and `between`, the run stops after
 ## year `pauseAt`, `between(sim)` returns the simList to continue with, and the run goes on to `end`.
-## Returns list(sim, outputPath, cuts): cuts are the cells of each year's clearcut_<year>.tif.
+## Returns list(sim, outputPath, cuts, skipMessages, warnings): cuts are the cells of each year's
+## clearcut_<year>.tif; skipMessages the module's "planned cell(s) skipped" messages; warnings every
+## warning the run gave (other messages are dropped). Tests assert on the warnings they expect.
 toyRun <- function(moduleParams = list(), params = list(), objects = list(), end = 2021,
                    modulePath = bwhModulePath(), pauseAt = NULL, between = NULL) {
   withr::local_options(spades.useRequire = FALSE, spades.moduleCodeChecks = FALSE)
   params$biomass_ws3Harvest <- modifyList(list(ws3Horizon = 2L, ws3BaseYear = 2011L), moduleParams)
   objs <- modifyList(toyLandscape(), objects)
   out <- tempfile("bwhOut")
-  sim <- suppressMessages(SpaDES.core::simInit(
+  skipMessages <- character()
+  warns <- character()
+  collect <- function(expr) withCallingHandlers(expr,
+    message = function(m) {
+      if (grepl("planned cell\\(s\\) skipped", conditionMessage(m)))
+        skipMessages <<- c(skipMessages, sub("^.*(biomass_ws3Harvest: year)", "\\1",
+                                             trimws(conditionMessage(m))))   # drop SpaDES's prefix
+      invokeRestart("muffleMessage")
+    },
+    warning = function(w) {
+      warns <<- c(warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+  sim <- collect(SpaDES.core::simInit(
     times = list(start = 2011, end = if (is.null(pauseAt)) end else pauseAt),
     modules = "biomass_ws3Harvest", params = params, objects = objs,
     paths = list(modulePath = modulePath, outputPath = out,
                  inputPath = tempfile("bwhIn"), cachePath = tempfile("bwhCache"))
   ))
   reticulate::py_run_string("import numpy as _np, random as _r; _np.random.seed(1); _r.seed(1)")
-  sim <- suppressWarnings(suppressMessages(SpaDES.core::spades(sim)))
+  sim <- collect(SpaDES.core::spades(sim))
   if (!is.null(pauseAt)) {
     if (!is.null(between)) sim <- between(sim)
     SpaDES.core::end(sim) <- end
-    sim <- suppressWarnings(suppressMessages(SpaDES.core::spades(sim)))
+    sim <- collect(SpaDES.core::spades(sim))
   }
   cuts <- lapply(setNames(2011:end, 2011:end), function(y) {
     f <- file.path(out, "harvest", sprintf("clearcut_%d.tif", y))
     if (file.exists(f)) which(terra::values(terra::rast(f), mat = FALSE) %in% 1) else integer()
   })
-  list(sim = sim, outputPath = out, cuts = cuts)
+  list(sim = sim, outputPath = out, cuts = cuts, skipMessages = skipMessages, warnings = warns)
 }
 
 ## What a default run leaves: the objects the module changes, and the harvest rasters

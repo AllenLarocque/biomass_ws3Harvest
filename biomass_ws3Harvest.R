@@ -30,14 +30,19 @@ defineModule(sim, list(
                           "`disturbanceTable` as planned rows (the planned columns of",
                           "`disturbanceTable::disturbanceTableColumns()`): one whole-pixel clearcut",
                           "per cell (speciesCode, ageMin and ageMax NA, severity 1, type 'clearcut',",
-                          "source 'biomass_ws3Harvest'). Cells with no cohorts now, or whose oldest",
-                          "cohort is younger than when the period was planned (reset since the plan),",
-                          "get no row. FALSE writes nothing and creates no `disturbanceTable`.")),
+                          "source 'biomass_ws3Harvest'). A planned cell gets no row only on evidence of",
+                          "a disturbance since the plan: it has no cohorts now, another source's",
+                          "`appliedDisturbances` rows hit it since the plan year, or another source has",
+                          "planned a whole-cell row for it this year in `disturbanceTable`. The number",
+                          "skipped is reported by message(). FALSE writes nothing and creates no",
+                          "`disturbanceTable`.")),
     defineParameter("applyHarvest", "logical", TRUE, NA, NA,
                     paste("If TRUE, the `harvest` event clears the year's clearcut cells itself",
                           "(pixelGroup 0, cohorts of emptied pixel groups dropped). FALSE leaves",
                           "`cohortData` and `pixelGroupMap` alone, for a module that applies the",
-                          "planned rows of `disturbanceTable` (use with `writeDisturbanceTable = TRUE`)")),
+                          "planned rows of `disturbanceTable` (use with `writeDisturbanceTable = TRUE`).",
+                          "The module's own cut is the whole year's raster: it is not limited by the cells",
+                          "the planned rows skip")),
     defineParameter("harvestPrescription", "character", NA_character_, NA, NA,
                     paste("Value of the `prescription` column of the planned rows. Only used when",
                           "`writeDisturbanceTable` is TRUE")),
@@ -46,7 +51,7 @@ defineModule(sim, list(
                           "runs after biomass_yieldTablesWS3's curve update (priority 1); set it after",
                           "any module whose output the plan reads in the same year")),
     defineParameter("harvestPriority", "numeric", 2.5, NA, NA,
-                    paste("Event priority of the yearly `harvest` event. Keep it after `planPriority`,",
+                    paste("Event priority of the yearly `harvest` event. Must be above `planPriority`,",
                           "and before the module that applies `disturbanceTable` when",
                           "`writeDisturbanceTable` is TRUE"))
   ),
@@ -59,10 +64,16 @@ defineModule(sim, list(
     expectsInput("ws3YieldCurves",   "list",       "Yield curves per dev type",  "biomass_yieldTablesWS3"),
     expectsInput("disturbanceTable", "data.table",
                  paste("Optional. Table of disturbance rows shared between modules. Planned rows are",
-                       "appended to it when `writeDisturbanceTable` is TRUE; created if absent"), NA)
+                       "appended to it when `writeDisturbanceTable` is TRUE; created if absent"), NA),
+    expectsInput("appliedDisturbances", "data.table",
+                 paste("Optional (e.g. from disturbanceApply_LandR). The latest year's applied",
+                       "disturbance rows; with `writeDisturbanceTable` TRUE, cells another source hit",
+                       "since the plan get no planned row"), NA)
   ),
   outputObjects = bindrows(
-    createsOutput("rstCurrentHarvest",  "SpatRaster", "Harvest disturbance raster (consumed by Biomass_core)"),
+    createsOutput("rstCurrentHarvest",  "SpatRaster", paste("The year's planned clearcut raster (1 where ws3 allocated",
+                                                            "the cut to this year, NA elsewhere), or NULL in a year with",
+                                                            "none. This module cuts it only when `applyHarvest` is TRUE")),
     createsOutput("cohortData",         "data.table", paste("Cohorts of pixel groups left with no cells after harvest are removed",
                                                             "(unchanged when `applyHarvest` is FALSE)")),
     createsOutput("pixelGroupMap",      "SpatRaster", paste("Harvested cells set to 0 (forest with no cohorts);",
@@ -130,6 +141,11 @@ del _fm, _ws3fm_init
 
       if (isTRUE(P(sim)$writeDisturbanceTable) && length(P(sim)$harvestPrescription) != 1L)
         stop("harvestPrescription must be a single string (or NA_character_)")
+      prio <- c(P(sim)$planPriority, P(sim)$harvestPriority)
+      if (length(P(sim)$planPriority) != 1L || length(P(sim)$harvestPriority) != 1L ||
+          !is.numeric(prio) || !all(is.finite(prio)) || prio[1] >= prio[2])
+        stop("planPriority and harvestPriority must be single finite numbers, ",
+             "planPriority below harvestPriority")
 
       sim <- scheduleEvent(sim, start(sim), "biomass_ws3Harvest", "ws3Plan",
                            eventPriority = P(sim)$planPriority)    # default: after updateCurves (1)
@@ -137,34 +153,41 @@ del _fm, _ws3fm_init
                            eventPriority = P(sim)$harvestPriority) # default: after ws3Plan, before growth
     },
     ws3Plan = {
-      ## the stand ages the plan saw, to find the cells reset before their year's planned rows
-      if (isTRUE(P(sim)$writeDisturbanceTable))
-        sim$.ws3PlanStandAge <- standAgeByCell(sim$cohortData, sim$pixelGroupMap)
+      ## a new plan: start collecting the cells other sources disturb from this year on
+      if (isTRUE(P(sim)$writeDisturbanceTable)) {
+        sim$.ws3PlanYear <- as.integer(time(sim))
+        sim$.ws3DisturbedSincePlan <- integer()
+      }
       sim <- .ws3Plan(sim)
       sim <- scheduleEvent(sim, time(sim) + P(sim)$ws3PeriodLength,
                            "biomass_ws3Harvest", "ws3Plan", eventPriority = P(sim)$planPriority)
     },
     harvest = {
-      harvestPath <- file.path(outputPath(sim), "harvest")
+      ## the cut ws3Plan allocated to this year
+      clearcut <- readHarvestYear(time(sim), file.path(outputPath(sim), "harvest"))
       ## the year's planned rows, from the state before this module's own cut
       if (isTRUE(P(sim)$writeDisturbanceTable)) {
-        tifPath <- file.path(harvestPath, sprintf("clearcut_%d.tif", as.integer(time(sim))))
-        clearcut <- if (file.exists(tifPath)) terra::rast(tifPath) else NULL
-        skip <- if (is.null(clearcut) || is.null(sim$.ws3PlanStandAge)) integer() else
-          resetCells(sim$.ws3PlanStandAge, sim$cohortData, sim$pixelGroupMap)
+        if (!is.null(sim$.ws3PlanYear))
+          sim$.ws3DisturbedSincePlan <- union(sim$.ws3DisturbedSincePlan,
+            disturbedByOtherSources(sim$appliedDisturbances, sim$.ws3PlanYear))
+        skips <- plannedSkips(clearcutCells(clearcut), sim$cohortData, sim$pixelGroupMap,
+                              disturbedSincePlan = sim$.ws3DisturbedSincePlan,
+                              disturbanceTable = sim$disturbanceTable, year = time(sim))
+        msg <- skipMessage(skips, time(sim))
+        if (!is.null(msg)) message(msg)
         planned <- plannedRowsFromAllocation(clearcut, time(sim), P(sim)$harvestPrescription,
-                                             skipCells = skip)
+                                             skipCells = skips$pixelIndex)
         sim$disturbanceTable <- if (is.null(sim$disturbanceTable)) planned else
           rbind(sim$disturbanceTable, planned, fill = TRUE)
       }
-      ## each year, the cut ws3Plan allocated to that year
-      ## (with applyHarvest FALSE, cohorts are left for a module that applies the planned rows)
-      res <- applyHarvestYear(time(sim), harvestPath, sim$cohortData, sim$pixelGroupMap,
-                              apply = isTRUE(P(sim)$applyHarvest))
-      if (!is.null(res)) {
-        sim$cohortData        <- res$cohortData
-        sim$pixelGroupMap     <- res$pixelGroupMap
-        sim$rstCurrentHarvest <- res$harvestRast
+      if (!is.null(clearcut)) {
+        ## with applyHarvest FALSE, cohorts are left for a module that applies the planned rows
+        if (isTRUE(P(sim)$applyHarvest)) {
+          res <- applyHarvestAction("clearcut", clearcut, sim$cohortData, sim$pixelGroupMap)
+          sim$cohortData    <- res$cohortData
+          sim$pixelGroupMap <- res$pixelGroupMap
+        }
+        sim$rstCurrentHarvest <- clearcut
       } else {
         sim$rstCurrentHarvest <- NULL   # no cut this year: do not leave last year's showing
       }
