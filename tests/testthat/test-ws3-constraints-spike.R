@@ -155,3 +155,24 @@ test_that("ws3ZoneThemes refuses more than 30 zone layers", {
   zs <- as.data.table(setNames(as.list(rep(TRUE, 31)), paste0("z", 1:31)))
   expect_error(ws3ZoneThemes(data.table(pixelIndex = 1L), zones = zs), "at most 30")
 })
+
+test_that("a rule zone whose development types hold no area is reported", {
+  skip_if_no_ws3_105()
+  st <- toyStands()[, C := FALSE]
+  st <- rbind(st, data.table(standID = 7L, dev = "d1", age = 50L, area_ha = 0, A = FALSE, B = FALSE, C = TRUE))
+  expect_message(toySolve(toyRules(list(zoneLayer = "C", type = "noHarvest")), stands = st),
+                 "zone C has no stand")
+})
+
+test_that("a minimum age above the maximum age is reported once per zone", {
+  skip_if_no_ws3_105()
+  msgs <- testthat::capture_messages(
+    toySolve(toyRules(list(zoneLayer = "B", type = "minAge", minAge = 500))))  # combinations B and A+B
+  expect_equal(sum(grepl("above the model's maximum age", msgs)), 1L)
+})
+
+test_that("zoneAreas without a share-rule zone stops with a clear message", {
+  skip_if_no_ws3_105()
+  rules <- toyRules(list(zoneLayer = "B", type = "maxShareBelowAge", maxShare = 0.25, belowAge = 20))
+  expect_error(toySolve(rules, zoneAreas = c(A = 300)), "zoneAreas has no area for share-rule zone\\(s\\): B")
+})

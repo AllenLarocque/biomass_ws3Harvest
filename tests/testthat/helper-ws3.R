@@ -109,14 +109,15 @@ def _toy_young(fm, zone, below):
 
 ## Build, constrain, solve and apply the toy model. Returns list(fm, status, cons, schedule, young).
 toySolve <- function(rules, stands = toyStands(), minHarvestAge = 30L, youngZone = "B",
-                     youngBelow = 20, period = NULL) {
+                     youngBelow = 20, period = NULL, zoneAreas = NULL) {
   reticulate::py_run_string(.toyPython)
   main <- reticulate::import_main(convert = FALSE)
-  st <- ws3ZoneThemes(stands, zones = stands[, .(A, B)])
+  zoneCols <- setdiff(names(stands), c("standID", "dev", "age", "area_ha"))
+  st <- ws3ZoneThemes(stands, zones = stands[, ..zoneCols])
   fm <- main$`_toy_build`(file.path(tempdir(), "ws3toy"), as.list(st$dev), as.list(st$zoneCombo),
                          as.list(as.integer(st$age)), as.list(st$area_ha),
                          as.integer(minHarvestAge), 3L, 10L)
-  cons <- ws3AddConstraintRules(fm, rules, zoneAreas = NULL, period = period, minHarvestAge = minHarvestAge)
+  cons <- ws3AddConstraintRules(fm, rules, zoneAreas = zoneAreas, period = period, minHarvestAge = minHarvestAge)
   fm$compile_actions()
   fm$reset()
   ws3opt <- reticulate::import("ws3.opt")

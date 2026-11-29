@@ -98,6 +98,12 @@ def _w3c_share_rows(names, tis, combos, belows, ubs):
   rules
 }
 
+.ws3CheckZoneAreas <- function(zoneAreas, zones) {
+  miss <- setdiff(zones, names(zoneAreas))
+  if (length(miss)) stop("zoneAreas has no area for share-rule zone(s): ", paste(miss, collapse = ", "))
+  invisible(zoneAreas)
+}
+
 .ws3ZoneThemeIndex <- function(fm, zoneTheme) {
   n <- reticulate::py_to_r(fm$nthemes())
   ti <- if (is.null(zoneTheme)) n else as.integer(zoneTheme)
@@ -171,6 +177,7 @@ ws3ZonesOverLimit <- function(fm, rules, period, zoneAreas = NULL, zoneTheme = N
   main <- .ws3ConstraintsPy()
   ti <- .ws3ZoneThemeIndex(fm, zoneTheme)
   if (is.null(zoneAreas)) zoneAreas <- ws3ZoneAreas(fm, unique(share$zoneLayer), zoneTheme)
+  .ws3CheckZoneAreas(zoneAreas, unique(share$zoneLayer))
   over <- vapply(seq_len(nrow(share)), function(i) {
     young <- reticulate::py_to_r(main$`_w3c_young_unharvested`(fm, ti, share$zoneLayer[i],
                                                               share$belowAge[i], as.integer(period)))
@@ -213,10 +220,23 @@ ws3AddConstraintRules <- function(fm, rules, zoneAreas = NULL, period = NULL, mi
 
   share <- rules[type == "maxShareBelowAge"]
   if (is.null(zoneAreas) && nrow(share)) zoneAreas <- ws3ZoneAreas(fm, unique(share$zoneLayer), zoneTheme)
+  if (nrow(share)) .ws3CheckZoneAreas(zoneAreas, unique(share$zoneLayer))
 
-  ## rule zones with no stand in the model
-  for (z in setdiff(unique(rules$zoneLayer), unique(unlist(lapply(combos, zonesIn)))))
+  ## rule zones with no inventory area in the model (no stand, or only empty development types)
+  ruleZoneArea <- ws3ZoneAreas(fm, unique(rules$zoneLayer), zoneTheme)
+  for (z in names(ruleZoneArea)[ruleZoneArea <= 0])
     message("ws3AddConstraintRules: zone ", z, " has no stand in the model; its rules have no effect")
+
+  ## zones whose own minimum age is above the model's maximum age: not harvested (one message each)
+  zoneMinAge <- rules[type %in% c("minAge", "rotation"),
+                      .(m = ceiling(max(c(-Inf, minAge[type == "minAge"], rotationAge[type == "rotation"]),
+                                        na.rm = TRUE))), by = zoneLayer]
+  for (z in zoneMinAge[m > maxAge]$zoneLayer)
+    message("ws3AddConstraintRules: zone ", z, " has a minimum harvest age of ", zoneMinAge[zoneLayer == z]$m,
+            ", above the model's maximum age (", maxAge, "): not harvested")
+  if (minHarvestAge > maxAge)
+    message("ws3AddConstraintRules: minHarvestAge ", minHarvestAge, " is above the model's maximum age (",
+            maxAge, "): nothing is harvested")
 
   ## zones over their limit, per period: always over the whole horizon, because the share rows
   ## of every period depend on it (`period` only filters what is returned)
@@ -237,11 +257,7 @@ ws3AddConstraintRules <- function(fm, rules, zoneAreas = NULL, period = NULL, mi
     minAge <- if (any(zr$type == "noHarvest")) NA_real_ else
       ceiling(max(c(minHarvestAge, zr[type == "minAge"]$minAge, zr[type == "rotation"]$rotationAge),
                   na.rm = TRUE))
-    if (!is.na(minAge) && minAge > maxAge) {
-      message("ws3AddConstraintRules: zone combination ", combo, " has a minimum harvest age of ", minAge,
-              ", above the model's maximum age (", maxAge, "): not harvested")
-      minAge <- NA_real_
-    }
+    if (!is.na(minAge) && minAge > maxAge) minAge <- NA_real_   # reported once per zone above
     closed <- sort(unique(overLimit[zoneLayer %in% zs]$period))
     open <- setdiff(seq_len(horizon), closed)
     main$`_w3c_set_operability`(fm, ti, combo, if (is.na(minAge)) NULL else as.integer(minAge),
