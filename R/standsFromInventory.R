@@ -8,10 +8,10 @@
 # age and leadingSpecies, and its ecoregion and site quality are those of the leading species'
 # cohorts in the stand's pixel group (pixelGroupMap and cohortData): the inventory has no ecoregion.
 #
-# Block IDs: ws3 needs positive stand (block) IDs, and 0 marks non-forest in the raster inventory.
-# A positive standID is its own block ID; zero and negative standIDs, which the inventory schema
-# allows, get the block IDs above the largest positive standID, in increasing standID order. The
-# stand table carries the lookup as attribute "standLookup", data.table(blockID, standID).
+# Block IDs: ws3 needs positive stand (block) IDs, and 0 marks non-forest in the raster inventory,
+# while the inventory schema allows any integer standID. The planned stands get block IDs 1..n in
+# increasing standID order. The stand table carries the lookup as attribute "standLookup",
+# data.table(blockID, standID).
 
 standInventoryColumns <- c("pixelIndex", "standID", "year", "age", "leadingSpecies")
 
@@ -39,8 +39,8 @@ checkStandInventory <- function(standInventory, year = NULL) {
 inventoryPixels <- function(standInventory, pixelGroupMap, year = NULL) {
   checkStandInventory(standInventory, year)
   nCells <- terra::ncell(pixelGroupMap)
-  inv <- data.table(pixelIndex = as.integer(standInventory$pixelIndex),
-                    standID = as.integer(standInventory$standID),
+  inv <- data.table(pixelIndex = wholeIntegers(standInventory$pixelIndex, "pixelIndex"),
+                    standID = wholeIntegers(standInventory$standID, "standID"),
                     age = as.numeric(standInventory$age),
                     leadingSpecies = as.character(standInventory$leadingSpecies))
   outside <- inv[is.na(pixelIndex) | pixelIndex < 1L | pixelIndex > nCells, pixelIndex]
@@ -52,14 +52,7 @@ inventoryPixels <- function(standInventory, pixelGroupMap, year = NULL) {
   if (anyNA(inv$standID))
     stop("standInventory: standID is NA where age and leadingSpecies are given")
 
-  ids <- unique(inv$standID)
-  pos <- ids[ids > 0L]
-  nonPos <- sort(ids[ids <= 0L])
-  firstFree <- if (length(pos)) max(pos) else 0L
-  if (length(nonPos) && firstFree > .Machine$integer.max - length(nonPos))
-    stop("standInventory: standIDs too large to give block IDs to its zero or negative standIDs")
-  inv[, blockID := standID]
-  if (length(nonPos)) inv[standID <= 0L, blockID := firstFree + match(standID, nonPos)]
+  inv[, blockID := match(standID, sort(unique(standID)))]
 
   inv[, pixelGroup := as.integer(terra::values(pixelGroupMap, mat = FALSE)[pixelIndex])]
   noGroup <- inv[is.na(pixelGroup) | pixelGroup == 0L, pixelIndex]
@@ -69,6 +62,20 @@ inventoryPixels <- function(standInventory, pixelGroupMap, year = NULL) {
   data.table::setcolorder(inv, c("pixelIndex", "standID", "blockID", "age", "leadingSpecies", "pixelGroup"))
   data.table::setattr(inv, "pixelGroupMapCells", nCells)
   inv[]
+}
+
+# wholeIntegers(): `x` as integer, stopping (naming the column) on values that are not whole
+# numbers in the integer range, rather than truncating them; NA stays NA
+wholeIntegers <- function(x, name) {
+  if (is.integer(x)) return(x)
+  if (!is.numeric(x) && !all(is.na(x)))
+    stop("standInventory: ", name, " must be whole numbers, not ", class(x)[1])
+  x <- as.numeric(x)
+  bad <- !is.na(x) & (!is.finite(x) | x != round(x) | abs(x) > .Machine$integer.max)
+  if (any(bad))
+    stop("standInventory: ", sum(bad), " ", name, " value(s) are not whole numbers in the integer ",
+         "range, e.g. ", paste(head(x[bad], 5), collapse = ", "))
+  as.integer(x)
 }
 
 # The inventoryPixels() of `x`, which is a standInventory or already an inventoryPixels() result
@@ -157,13 +164,20 @@ standsFromInventory <- function(standInventory, cohortData, pixelGroupMap) {
 # (pixelGroup = block ID), with attribute "cellArea_ha". Every planned cell counts as the mean true
 # area of the planned cells (terra::cellSize(transform = TRUE)), so the LP's stand areas (cell count x
 # that area) and the raster allocation, given the same area per cell, agree, and the total is the
-# true forested area.
+# true forested area. rcx at the raster's largest dimension makes cellSize() compute every cell
+# exactly (above rcx rows or columns it interpolates from an aggregated raster).
 ws3StandArea <- function(standMap) {
   ids <- terra::values(standMap, mat = FALSE)
   planned <- !is.na(ids)
-  cellArea <- if (any(planned)) {
-    mean(terra::values(terra::cellSize(standMap, unit = "ha", transform = TRUE), mat = FALSE)[planned])
-  } else NA_real_
+  cellArea <- NA_real_
+  if (any(planned)) {
+    sizes <- terra::cellSize(standMap, mask = TRUE, unit = "ha", transform = TRUE,
+                             rcx = max(dim(standMap)[1:2]))
+    cellArea <- mean(terra::values(sizes, mat = FALSE)[planned])
+    if (!is.finite(cellArea) || cellArea <= 0)
+      stop("ws3StandArea: the mean true area of the planned cells is not a positive number (",
+           cellArea, "); check the CRS of pixelGroupMap")
+  }
   out <- data.table(pixelGroup = ids[planned])[, list(area_ha = .N * cellArea), by = pixelGroup]
   data.table::setattr(out, "cellArea_ha", cellArea)
   out

@@ -125,10 +125,11 @@ test_that("pixels with NA age or leading species are left out of the stands and 
   inv[standID == 2L, age := NA_real_]
   inv[pixelIndex %in% 41:60, leadingSpecies := NA_character_]  # pixel group 3
   stands <- standsFromInventory(inv, cd, L$pixelGroupMap)
-  expect_identical(sort(stands$pixelGroup), c(1L, 4L, 5L))
+  expect_identical(attr(stands, "standLookup")[order(blockID), standID], c(1L, 4L, 5L))
+  expect_identical(sort(stands$pixelGroup), 1:3)   # block IDs of the planned stands only
   sm <- terra::values(standMapFromInventory(inv, L$pixelGroupMap), mat = FALSE)
   expect_true(all(is.na(sm[21:60])))
-  expect_identical(sm[c(1, 61, 81)], c(1L, 4L, 5L))
+  expect_identical(sm[c(1, 61, 81)], 1:3)
 })
 
 test_that("an empty inventory gives a stand table with no rows and the same columns", {
@@ -177,27 +178,46 @@ test_that("a malformed inventory stops, saying what is wrong", {
   expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "stand.*1.*more than one age")
 })
 
-test_that("zero and negative standIDs get positive block IDs, the same in the stands and the map", {
+test_that("any integer standIDs get block IDs 1..n in standID order, the same in the stands and the map", {
   L <- richLandscape()
   cd <- richBinned(L)
   inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
-  inv[standID == 2L, standID := 0L][standID == 4L, standID := -3L]
+  inv[, standID := c(2147483647L, 0L, 3L, -3L, 5L)[standID]]   # pixel groups 1..5
   stands <- standsFromInventory(inv, cd, L$pixelGroupMap)
   lookup <- attr(stands, "standLookup")
-  ## positive standIDs keep theirs; -3 then 0 get the next ones above the largest (5)
   expect_identical(lookup[order(blockID)],
-                   data.table::data.table(blockID = c(1L, 3L, 5L, 6L, 7L), standID = c(1L, 3L, 5L, -3L, 0L)))
-  expect_identical(sort(stands$pixelGroup), c(1L, 3L, 5L, 6L, 7L))
-  expect_identical(stands[pixelGroup == 7L, list(speciesCode, age)],
+                   data.table::data.table(blockID = 1:5, standID = c(-3L, 0L, 3L, 5L, 2147483647L)))
+  expect_identical(sort(stands$pixelGroup), 1:5)
+  expect_identical(stands[pixelGroup == 5L, list(speciesCode, age)],
+                   data.table::data.table(speciesCode = "Pice_mar", age = 70L))   # pixel group 1
+  expect_identical(stands[pixelGroup == 2L, list(speciesCode, age)],
                    data.table::data.table(speciesCode = "Pice_gla", age = 90L))   # pixel group 2
-  expect_identical(stands[pixelGroup == 6L, list(speciesCode, ecoregionGroup)],
+  expect_identical(stands[pixelGroup == 1L, list(speciesCode, ecoregionGroup)],
                    data.table::data.table(speciesCode = "Pice_mar", ecoregionGroup = "E2"))   # group 4
   sm <- terra::values(standMapFromInventory(inv, L$pixelGroupMap), mat = FALSE)
-  expect_identical(sm, rep(c(1L, 7L, 3L, 6L, 5L), each = 20))
+  expect_identical(sm, rep(c(5L, 2L, 3L, 1L, 4L), each = 20))
   ## the plan's prepared pixels give the same as the raw inventory
   px <- inventoryPixels(inv, L$pixelGroupMap, year = 2011)
   expect_identical(standsFromInventory(px, cd, L$pixelGroupMap), stands)
   expect_identical(terra::values(standMapFromInventory(px, L$pixelGroupMap), mat = FALSE), sm)
+})
+
+test_that("non-whole pixelIndex or standID values stop instead of being truncated", {
+  L <- richLandscape()
+  cd <- richBinned(L)
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
+  ## whole numbers stored as double are fine
+  invD <- data.table::copy(inv)[, `:=`(pixelIndex = as.numeric(pixelIndex), standID = as.numeric(standID))]
+  expect_identical(standsFromInventory(invD, cd, L$pixelGroupMap), standsFromInventory(inv, cd, L$pixelGroupMap))
+  bad <- data.table::copy(invD)[pixelIndex == 2, pixelIndex := 2.5]
+  expect_error(standsFromInventory(bad, cd, L$pixelGroupMap),
+               "1 pixelIndex value\\(s\\) are not whole numbers in the integer range, e.g. 2.5")
+  bad <- data.table::copy(invD)[pixelIndex == 2, standID := 1.2]
+  expect_error(standMapFromInventory(bad, L$pixelGroupMap), "standID value\\(s\\) are not whole numbers")
+  bad <- data.table::copy(invD)[pixelIndex == 2, standID := 3e9]
+  expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "standID value\\(s\\) are not whole numbers")
+  bad <- data.table::copy(inv)[, standID := as.character(standID)]
+  expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "standID must be whole numbers")
 })
 
 test_that("factor speciesCode and ecoregionGroup (as in LandR) give the same stands", {
@@ -243,6 +263,16 @@ test_that("with the inventory, stand areas are true areas: the mean true cell ar
   expect_equal(attr(area, "cellArea_ha"), mean(trueArea[11:100]), tolerance = 1e-12)
   expect_equal(area[order(pixelGroup), area_ha], c(15, 25, 25, 25) * mean(trueArea[11:100]),
                tolerance = 1e-12)
+  ## exact on a grid over 100 rows and columns, where cellSize() interpolates by default: the
+  ## per-cell sum of the true areas of each planned cell's polygon
+  big <- terra::rast(nrows = 150, ncols = 120, xmin = 0, xmax = 12000, ymin = 2000000, ymax = 2015000,
+                     crs = terra::crs(L$pixelGroupMap))
+  big <- terra::setValues(big, rep(c(1L, NA_integer_, 2L), length.out = terra::ncell(big)))
+  bigArea <- ws3StandArea(big)
+  cellPolys <- terra::as.polygons(big, aggregate = FALSE, values = FALSE, na.rm = FALSE)
+  exact <- terra::expanse(cellPolys, unit = "ha", transform = TRUE)[!is.na(terra::values(big, mat = FALSE))]
+  expect_equal(sum(bigArea$area_ha), sum(exact), tolerance = 1e-12)   # interpolated: ~3e-10 off
+  expect_equal(attr(bigArea, "cellArea_ha"), mean(exact), tolerance = 1e-12)
   ## nothing planned: no stands
   empty <- ws3StandArea(standMapFromInventory(inv[0], L$pixelGroupMap))
   expect_identical(nrow(empty), 0L)

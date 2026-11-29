@@ -58,7 +58,7 @@ defineModule(sim, list(
                           "(with a message). Stricter than simpleHarvestPlanning in two ways: every",
                           "pixel of a stand must have the same age, leading species, ecoregion and site",
                           "quality, and an inventory pixel with no cohort of its leading species (or no",
-                          "pixel group) stops the run. Zero or negative standIDs get positive block IDs.",
+                          "pixel group) stops the run. standIDs may be any integers (ws3 gets block IDs 1..n).",
                           "Areas: every planned cell counts as the mean true cell area of the planned",
                           "cells (terra::cellSize(transform = TRUE)), in the LP and in the spatial",
                           "allocation alike; FALSE keeps ws3's (x resolution)^2 per cell")),
