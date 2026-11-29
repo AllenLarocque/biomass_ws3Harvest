@@ -54,7 +54,14 @@ defineModule(sim, list(
                           "(the leading species' cohorts in the pixel's pixel group). The inventory's",
                           "`year` must be the year of the plan, so `planPriority` must be after the",
                           "module that builds it. Pixels with NA `age` or `leadingSpecies`, or absent",
-                          "from it, are not planned; an inventory with no rows plans no harvest")),
+                          "from it, are not planned; an inventory with nothing to plan plans no harvest",
+                          "(with a message). Stricter than simpleHarvestPlanning in two ways: every",
+                          "pixel of a stand must have the same age, leading species, ecoregion and site",
+                          "quality, and an inventory pixel with no cohort of its leading species (or no",
+                          "pixel group) stops the run. Zero or negative standIDs get positive block IDs.",
+                          "Areas: every planned cell counts as the mean true cell area of the planned",
+                          "cells (terra::cellSize(transform = TRUE)), in the LP and in the spatial",
+                          "allocation alike; FALSE keeps ws3's (x resolution)^2 per cell")),
     defineParameter("planPriority", "numeric", 2, NA, NA,
                     paste("Event priority of `ws3Plan` (lower runs earlier within a year). The default",
                           "runs after biomass_yieldTablesWS3's curve update (priority 1); set it after",
@@ -237,16 +244,28 @@ del _fm, _ws3fm_init
   # By default the cohorts and pixel groups: buildWs3Inventory() and buildInventoryRaster() take
   # each pixel group's largest cohort. With useStandInventory, one row per inventory stand (a
   # largest-cohort row already) and a map of standIDs in place of the pixel group map.
+  # With the inventory, every cell counts as the mean true cell area (cellArea), in the LP and in
+  # the spatial allocation; by default ws3's (x resolution)^2 (cellArea NULL).
   stands   <- cd
   standMap <- sim$pixelGroupMap
+  cellArea <- NULL
   if (isTRUE(P(sim)$useStandInventory)) {
     if (is.null(sim$standInventory))
       stop("useStandInventory is TRUE but standInventory is not supplied")
-    checkStandInventory(sim$standInventory, year = time(sim))
-    stands   <- standsFromInventory(sim$standInventory, cd, sim$pixelGroupMap)
-    standMap <- standMapFromInventory(sim$standInventory, sim$pixelGroupMap)
+    px <- inventoryPixels(sim$standInventory, sim$pixelGroupMap, year = time(sim))
+    if (nrow(px) == 0L) {
+      message("biomass_ws3Harvest: standInventory has no pixels to plan at year ", time(sim),
+              " — no harvest this period")
+      sim$ws3HarvestSchedule <- NULL
+      return(sim)
+    }
+    stands    <- standsFromInventory(px, cd, sim$pixelGroupMap)
+    standMap  <- standMapFromInventory(px, sim$pixelGroupMap)
+    pixelArea <- ws3StandArea(standMap)
+    cellArea  <- attr(pixelArea, "cellArea_ha")
+  } else {
+    pixelArea <- ws3PixelArea(standMap)
   }
-  pixelArea <- ws3PixelArea(standMap)
 
   # ── 3. Build inventory table ────────────────────────────────────────────────
   inv <- buildWs3Inventory(stands, pixelArea,
@@ -414,7 +433,8 @@ with open('%s', 'w') as _f:
 
   ws3AllocateSpatial(fm, invRast$hdt_table, invRast$path, outDir,
                      baseYear     = as.integer(time(sim)),
-                     periodLength = as.integer(P(sim)$ws3PeriodLength))
+                     periodLength = as.integer(P(sim)$ws3PeriodLength),
+                     cellArea     = cellArea)
 
   # ── 7. Record schedule for reporting ────────────────────────────────────────
   # compile_product(t, 'vol', acode='clearcut') reads fm.applied_actions[t]

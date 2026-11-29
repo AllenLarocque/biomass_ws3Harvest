@@ -76,6 +76,8 @@ test_that("an inventory built with the module's own rule gives the module's own 
   cd <- richBinned(L)
   inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
   stands <- standsFromInventory(inv, cd, L$pixelGroupMap)
+  expect_identical(attr(stands, "standLookup"), data.table::data.table(blockID = 1:5, standID = 1:5))
+  data.table::setattr(stands, "standLookup", NULL)
   expect_identical(as.data.frame(stands), as.data.frame(dominantCohort(cd)))
   expect_identical(names(stands), names(cd))
   ## the same raster inventory: the stand map is the pixel group map on the inventory's pixels
@@ -148,15 +150,24 @@ test_that("a malformed inventory stops, saying what is wrong", {
   expect_error(standMapFromInventory(inv[, -"pixelIndex"], L$pixelGroupMap),
                "standInventory is missing column\\(s\\): pixelIndex")
   expect_error(standsFromInventory(rbind(inv, inv[1]), cd, L$pixelGroupMap), "duplicate pixelIndex")
-  bad <- data.table::copy(inv)[pixelIndex == 1L, standID := 0L]
-  expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "standID")
+  bad <- data.table::copy(inv)[pixelIndex == 1L, standID := NA_integer_]
+  expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "standID is NA")
+  ## pixelIndex outside the raster
+  for (pi in c(0L, 101L, NA_integer_)) {
+    bad <- data.table::copy(inv)[pixelIndex == 1L, pixelIndex := pi]
+    expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "pixelIndex value\\(s\\) outside 1..100",
+                 info = pi)
+    expect_error(standMapFromInventory(bad, L$pixelGroupMap), "outside 1..100", info = pi)
+  }
   ## a leading species with no cohort in the pixel's pixel group
   bad <- data.table::copy(inv)[pixelIndex == 1L, leadingSpecies := "Abie_las"]
   expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "no cohort of their leadingSpecies")
   ## a pixel the pixel group map has no forest in
   pgm <- L$pixelGroupMap
   pgm[1] <- NA
-  expect_error(standsFromInventory(inv, cd, pgm), "no cohort of their leadingSpecies")
+  expect_error(standsFromInventory(inv, cd, pgm), "1 pixel\\(s\\) have no pixel group in pixelGroupMap")
+  pgm[1] <- 0L
+  expect_error(standsFromInventory(inv, cd, pgm), "no pixel group.*pixelIndex 1")
   ## a stand across two ecoregions
   bad <- data.table::copy(inv)[pixelIndex %in% 61:80, standID := 1L]   # pixel group 4 (E2) into stand 1
   bad[pixelIndex %in% 61:80, `:=`(leadingSpecies = "Pice_mar", age = 70)]
@@ -164,6 +175,77 @@ test_that("a malformed inventory stops, saying what is wrong", {
   ## a stand with two ages
   bad <- data.table::copy(inv)[pixelIndex == 1L, age := 71]
   expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "stand.*1.*more than one age")
+})
+
+test_that("zero and negative standIDs get positive block IDs, the same in the stands and the map", {
+  L <- richLandscape()
+  cd <- richBinned(L)
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
+  inv[standID == 2L, standID := 0L][standID == 4L, standID := -3L]
+  stands <- standsFromInventory(inv, cd, L$pixelGroupMap)
+  lookup <- attr(stands, "standLookup")
+  ## positive standIDs keep theirs; -3 then 0 get the next ones above the largest (5)
+  expect_identical(lookup[order(blockID)],
+                   data.table::data.table(blockID = c(1L, 3L, 5L, 6L, 7L), standID = c(1L, 3L, 5L, -3L, 0L)))
+  expect_identical(sort(stands$pixelGroup), c(1L, 3L, 5L, 6L, 7L))
+  expect_identical(stands[pixelGroup == 7L, list(speciesCode, age)],
+                   data.table::data.table(speciesCode = "Pice_gla", age = 90L))   # pixel group 2
+  expect_identical(stands[pixelGroup == 6L, list(speciesCode, ecoregionGroup)],
+                   data.table::data.table(speciesCode = "Pice_mar", ecoregionGroup = "E2"))   # group 4
+  sm <- terra::values(standMapFromInventory(inv, L$pixelGroupMap), mat = FALSE)
+  expect_identical(sm, rep(c(1L, 7L, 3L, 6L, 5L), each = 20))
+  ## the plan's prepared pixels give the same as the raw inventory
+  px <- inventoryPixels(inv, L$pixelGroupMap, year = 2011)
+  expect_identical(standsFromInventory(px, cd, L$pixelGroupMap), stands)
+  expect_identical(terra::values(standMapFromInventory(px, L$pixelGroupMap), mat = FALSE), sm)
+})
+
+test_that("factor speciesCode and ecoregionGroup (as in LandR) give the same stands", {
+  L <- richLandscape()
+  cd <- richBinned(L)
+  cdF <- data.table::copy(cd)[, `:=`(speciesCode = factor(speciesCode), ecoregionGroup = factor(ecoregionGroup))]
+  for (rule in list(inventoryBwhRule, inventoryLandRRule)) {
+    inv <- rule(L$cohortData, L$pixelGroupMap, 2011)
+    s <- standsFromInventory(inv, cd, L$pixelGroupMap)
+    sF <- standsFromInventory(inv, cdF, L$pixelGroupMap)
+    expect_true(is.factor(sF$speciesCode) && is.factor(sF$ecoregionGroup))
+    expect_identical(as.character(sF$speciesCode), s$speciesCode)
+    expect_identical(as.character(sF$ecoregionGroup), s$ecoregionGroup)
+    expect_identical(sF[, -c("speciesCode", "ecoregionGroup")], s[, -c("speciesCode", "ecoregionGroup")])
+  }
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
+  sF <- standsFromInventory(inv, cdF, L$pixelGroupMap)
+  data.table::setattr(sF, "standLookup", NULL)
+  expect_identical(as.data.frame(sF), as.data.frame(dominantCohort(cdF)))
+})
+
+## A toy landscape on a Lambert conformal conic grid far from its standard parallels, where true
+## cell areas are not (x resolution)^2 and vary across the grid
+lccLandscape <- function() {
+  L <- toyLandscape()
+  crs <- "+proj=lcc +lat_0=0 +lon_0=-95 +lat_1=49 +lat_2=77 +x_0=0 +y_0=0 +datum=WGS84 +units=m"
+  pgm <- terra::rast(nrows = 10, ncols = 10, xmin = 0, xmax = 1000, ymin = 2000000, ymax = 2001000,
+                     crs = crs)
+  L$pixelGroupMap <- terra::setValues(pgm, terra::values(L$pixelGroupMap, mat = FALSE))
+  L
+}
+
+test_that("with the inventory, stand areas are true areas: the mean true cell area per cell", {
+  L <- lccLandscape()
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
+  inv[pixelIndex %in% 1:10, age := NA_real_]   # not planned: not in the mean
+  sm <- standMapFromInventory(inv, L$pixelGroupMap)
+  area <- ws3StandArea(sm)
+  trueArea <- terra::values(terra::cellSize(L$pixelGroupMap, unit = "ha", transform = TRUE), mat = FALSE)
+  expect_gt(abs(mean(trueArea) - 1), 0.05)        # the grid is far from equal-area
+  expect_gt(diff(range(trueArea)), 0)
+  expect_equal(sum(area$area_ha), sum(trueArea[11:100]), tolerance = 1e-12)
+  expect_equal(attr(area, "cellArea_ha"), mean(trueArea[11:100]), tolerance = 1e-12)
+  expect_equal(area[order(pixelGroup), area_ha], c(15, 25, 25, 25) * mean(trueArea[11:100]),
+               tolerance = 1e-12)
+  ## nothing planned: no stands
+  empty <- ws3StandArea(standMapFromInventory(inv[0], L$pixelGroupMap))
+  expect_identical(nrow(empty), 0L)
 })
 
 ## ── module (needs ws3) ──────────────────────────────────────────────────────
@@ -208,7 +290,12 @@ test_that("an inventory built with the module's own rule gives the default plan 
   stRef <- toyRunState(ref)
   expect_gt(sum(lengths(stRef$cuts)), 0)
   expect_gt(length(stRef$cuts[["2021"]]), 0)   # the second plan cuts too
-  expect_identical(st, stRef)
+  ## the inventory counts true cell areas (about, not exactly, 1 ha on this equal-area grid): the
+  ## same solution and cells, volumes equal to rounding
+  expect_identical(st[names(st) != "ws3HarvestSchedule"], stRef[names(stRef) != "ws3HarvestSchedule"])
+  expect_identical(st$ws3HarvestSchedule$period, stRef$ws3HarvestSchedule$period)
+  expect_equal(st$ws3HarvestSchedule$vol_harvested, stRef$ws3HarvestSchedule$vol_harvested,
+               tolerance = 1e-9)
   ## while an inventory built with another rule (the LandR builder's) gives another plan
   other <- toyRun(list(useStandInventory = TRUE),
                   objects = c(L, list(standInventory = inventoryLandRRule(L$cohortData, L$pixelGroupMap, 2011))),
@@ -257,9 +344,37 @@ test_that("an empty inventory plans no harvest that period, without an error", {
   L <- richLandscape()
   inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)[0]
   run <- toyRun(list(useStandInventory = TRUE), objects = c(L, list(standInventory = inv)),
-                end = 2015, allowWarnings = "no forest to plan at year 2011")
+                end = 2015)
   expect_identical(sum(lengths(run$cuts)), 0L)
   expect_null(run$sim$ws3HarvestSchedule)
   expect_identical(run$sim$cohortData, L$cohortData)
-  expect_length(run$warnings, 1L)
+  expect_identical(run$warnings, character())
+  expect_true(any(grepl("standInventory has no pixels to plan at year 2011", run$messages)))
+})
+
+## period-1 clearcut area of a solved ws3 model, and its period-0 forest area
+lpCutArea <- function(fm) reticulate::py_to_r(reticulate::py_eval(
+  "lambda fm: sum(v[0] for d in fm.applied_actions[1].get('clearcut', {}).values() for v in d.values())")(fm))
+lpForestArea <- function(fm) reticulate::py_to_r(reticulate::py_eval(
+  "lambda fm: sum(sum(dt._areas[0].values()) for dt in fm.dtypes.values())")(fm))
+
+test_that("with the inventory on a non-equal-area grid, the LP and the allocation count true areas", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- lccLandscape()
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
+  run <- toyRun(list(useStandInventory = TRUE), objects = c(L, list(standInventory = inv)), end = 2020)
+  ref <- toyRun(objects = L, end = 2020)   # default: (x resolution)^2 = 1 ha per cell throughout
+  trueArea <- terra::values(terra::cellSize(L$pixelGroupMap, unit = "ha", transform = TRUE), mat = FALSE)
+  cellArea <- mean(trueArea)
+  ## the LP's forest is the true forested area (the default counts 1 ha per cell)
+  expect_equal(lpForestArea(run$sim$.ws3fm), sum(trueArea), tolerance = 1e-9)
+  expect_equal(lpForestArea(ref$sim$.ws3fm), 100, tolerance = 1e-9)
+  ## the same plan in cells: the LP cuts the same number of cells' worth ...
+  expect_equal(lpCutArea(run$sim$.ws3fm) / cellArea, lpCutArea(ref$sim$.ws3fm), tolerance = 1e-6)
+  ## ... and the allocation, counting each cell as cellArea too, cuts the same cells as the default,
+  ## where LP and allocation agree by construction. (Left at ws3's 1 ha per cell, it would cut 15
+  ## cells here instead of 28: the LP's hectares would be read as fewer cells.)
+  expect_gt(sum(lengths(ref$cuts)), 0)
+  expect_identical(run$cuts, ref$cuts)
 })

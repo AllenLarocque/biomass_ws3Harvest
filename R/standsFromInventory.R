@@ -2,11 +2,16 @@
 # pixel: pixelIndex, standID, year, age, leadingSpecies, ...), read by column name.
 #
 # The stand table is what the plan builds from cohortData by default: one row per stand, with the
-# columns of cohortData (site_quality included), the stand ID in `pixelGroup`. By default the stand
-# is the pixel group and its row is the pixel group's largest cohort (dominantCohort()). From the
-# inventory, the stand is the inventory's standID, its age and species are the inventory's age and
-# leadingSpecies, and its ecoregion and site quality are those of the leading species' cohorts in
-# the stand's pixel group (pixelGroupMap and cohortData): the inventory has no ecoregion.
+# columns of cohortData (site_quality included), the stand's block ID in `pixelGroup`. By default
+# the stand is the pixel group and its row is the pixel group's largest cohort (dominantCohort()).
+# From the inventory, the stand is the inventory's standID, its age and species are the inventory's
+# age and leadingSpecies, and its ecoregion and site quality are those of the leading species'
+# cohorts in the stand's pixel group (pixelGroupMap and cohortData): the inventory has no ecoregion.
+#
+# Block IDs: ws3 needs positive stand (block) IDs, and 0 marks non-forest in the raster inventory.
+# A positive standID is its own block ID; zero and negative standIDs, which the inventory schema
+# allows, get the block IDs above the largest positive standID, in increasing standID order. The
+# stand table carries the lookup as attribute "standLookup", data.table(blockID, standID).
 
 standInventoryColumns <- c("pixelIndex", "standID", "year", "age", "leadingSpecies")
 
@@ -25,51 +30,91 @@ checkStandInventory <- function(standInventory, year = NULL) {
   invisible(standInventory)
 }
 
-# inventoryPixels(): the inventory's pixels that can be planned, data.table(pixelIndex, standID,
-# age, leadingSpecies): rows with NA age or leadingSpecies are left out (they are not planned).
-inventoryPixels <- function(standInventory) {
-  checkStandInventory(standInventory)
+# inventoryPixels(): the inventory's pixels that can be planned, checked once per plan:
+# data.table(pixelIndex, standID, blockID, age, leadingSpecies, pixelGroup), with attribute
+# "pixelGroupMapCells" (ncell of pixelGroupMap). Rows with NA age or leadingSpecies are left out
+# (they are not planned). With `year`, the inventory must be for that year (checkStandInventory()).
+# Stops on pixelIndex outside 1..ncell(pixelGroupMap), duplicate pixelIndex, NA standID, and
+# planned pixels with no pixel group (NA or 0 in pixelGroupMap).
+inventoryPixels <- function(standInventory, pixelGroupMap, year = NULL) {
+  checkStandInventory(standInventory, year)
+  nCells <- terra::ncell(pixelGroupMap)
   inv <- data.table(pixelIndex = as.integer(standInventory$pixelIndex),
                     standID = as.integer(standInventory$standID),
                     age = as.numeric(standInventory$age),
                     leadingSpecies = as.character(standInventory$leadingSpecies))
+  outside <- inv[is.na(pixelIndex) | pixelIndex < 1L | pixelIndex > nCells, pixelIndex]
+  if (length(outside))
+    stop("standInventory: ", length(outside), " pixelIndex value(s) outside 1..", nCells,
+         " (the cells of pixelGroupMap), e.g. ", paste(head(outside, 5), collapse = ", "))
   if (anyDuplicated(inv$pixelIndex)) stop("standInventory has duplicate pixelIndex values")
   inv <- inv[!is.na(age) & !is.na(leadingSpecies)]
-  if (anyNA(inv$standID) || any(inv$standID <= 0L))
-    stop("standInventory: standID must be a positive integer wherever age and leadingSpecies are given")
-  inv
+  if (anyNA(inv$standID))
+    stop("standInventory: standID is NA where age and leadingSpecies are given")
+
+  ids <- unique(inv$standID)
+  pos <- ids[ids > 0L]
+  nonPos <- sort(ids[ids <= 0L])
+  firstFree <- if (length(pos)) max(pos) else 0L
+  if (length(nonPos) && firstFree > .Machine$integer.max - length(nonPos))
+    stop("standInventory: standIDs too large to give block IDs to its zero or negative standIDs")
+  inv[, blockID := standID]
+  if (length(nonPos)) inv[standID <= 0L, blockID := firstFree + match(standID, nonPos)]
+
+  inv[, pixelGroup := as.integer(terra::values(pixelGroupMap, mat = FALSE)[pixelIndex])]
+  noGroup <- inv[is.na(pixelGroup) | pixelGroup == 0L, pixelIndex]
+  if (length(noGroup))
+    stop("standInventory: ", length(noGroup), " pixel(s) have no pixel group in pixelGroupMap ",
+         "(NA or 0), e.g. pixelIndex ", paste(head(noGroup, 5), collapse = ", "))
+  data.table::setcolorder(inv, c("pixelIndex", "standID", "blockID", "age", "leadingSpecies", "pixelGroup"))
+  data.table::setattr(inv, "pixelGroupMapCells", nCells)
+  inv[]
+}
+
+# The inventoryPixels() of `x`, which is a standInventory or already an inventoryPixels() result
+asInventoryPixels <- function(x, pixelGroupMap) {
+  if (!is.null(attr(x, "pixelGroupMapCells"))) {
+    if (!identical(attr(x, "pixelGroupMapCells"), terra::ncell(pixelGroupMap)))
+      stop("inventory pixels were made for another pixelGroupMap")
+    return(x)
+  }
+  inventoryPixels(x, pixelGroupMap)
 }
 
 # standMapFromInventory(): SpatRaster like pixelGroupMap, holding each planned inventory pixel's
-# standID (NA elsewhere). It takes the place of pixelGroupMap for the pixel areas and the raster
-# inventory, so stands are counted and allocated by standID.
+# block ID (NA elsewhere). It takes the place of pixelGroupMap for the stand areas and the raster
+# inventory, so stands are counted and allocated by stand. `standInventory` may be an
+# inventoryPixels() result.
 standMapFromInventory <- function(standInventory, pixelGroupMap) {
-  inv <- inventoryPixels(standInventory)
+  inv <- asInventoryPixels(standInventory, pixelGroupMap)
   vals <- rep(NA_integer_, terra::ncell(pixelGroupMap))
-  vals[inv$pixelIndex] <- inv$standID
+  vals[inv$pixelIndex] <- inv$blockID
   terra::setValues(terra::rast(pixelGroupMap), vals)
 }
 
 # standsFromInventory(): the stand table (see the top of this file) from `standInventory`.
 #
-#   standInventory  data.table, one row per forested pixel (columns standInventoryColumns)
+#   standInventory  data.table, one row per forested pixel (columns standInventoryColumns), or an
+#                   inventoryPixels() result
 #   cohortData      LandR cohorts with site_quality (binned by binSiteQuality)
 #   pixelGroupMap   SpatRaster of pixel groups
 #
 # Each stand's row is the largest cohort of its leading species in its pixel group, with `age`
 # replaced by the inventory's age (floored to whole years when cohortData's age is integer) and
-# `pixelGroup` by the standID. Stands are in the order of their pixel group's first row in
-# cohortData, then by standID, as dominantCohort() orders pixel groups. Stops when a pixel's
+# `pixelGroup` by the block ID. Stands are in the order of their pixel group's first row in
+# cohortData, then by block ID, as dominantCohort() orders pixel groups. Stops when a pixel's
 # leading species has no cohort in its pixel group, or when a stand has more than one age,
 # leading species, ecoregion or site quality.
 standsFromInventory <- function(standInventory, cohortData, pixelGroupMap) {
   stopifnot(is.data.table(cohortData), inherits(pixelGroupMap, "SpatRaster"),
             all(c("pixelGroup", "speciesCode", "ecoregionGroup", "age", "B", "site_quality")
                 %in% names(cohortData)))
-  inv <- inventoryPixels(standInventory)
-  if (nrow(inv) == 0L) return(cohortData[0])
-
-  inv[, pixelGroup := as.integer(terra::values(pixelGroupMap, mat = FALSE)[pixelIndex])]
+  inv <- data.table::copy(asInventoryPixels(standInventory, pixelGroupMap))
+  if (nrow(inv) == 0L) {
+    out <- cohortData[0]
+    data.table::setattr(out, "standLookup", data.table(blockID = integer(), standID = integer()))
+    return(out)
+  }
 
   # per pixel group and species, the species' largest cohort (the first one on a tie)
   top <- cohortData[cohortData[, .I[which.max(B)], by = list(pixelGroup, speciesCode)]$V1]
@@ -78,29 +123,48 @@ standsFromInventory <- function(standInventory, cohortData, pixelGroupMap) {
   if (anyNA(inv$topRow)) {
     bad <- inv[is.na(topRow)]
     stop("standInventory: ", nrow(bad), " pixel(s) have no cohort of their leadingSpecies in ",
-         "their pixel group (pixelGroupMap and cohortData), e.g. pixelIndex ",
+         "their pixel group (cohortData), e.g. pixelIndex ",
          paste(head(bad$pixelIndex, 5), collapse = ", "))
   }
   inv[, `:=`(ecoregionGroup = top$ecoregionGroup[topRow], site_quality = top$site_quality[topRow])]
 
-  # one age, species, ecoregion and site quality per stand
+  # one age, species, ecoregion and site quality per stand; offenders looked up only on failure
+  nStands <- data.table::uniqueN(inv$blockID)
   for (col in c("age", "leadingSpecies", "ecoregionGroup", "site_quality")) {
-    n <- inv[, list(n = data.table::uniqueN(get(col))), by = standID][n > 1L]
-    if (nrow(n))
-      stop("standInventory: stand(s) ", paste(head(n$standID, 5), collapse = ", "),
+    if (data.table::uniqueN(inv, by = c("blockID", col)) != nStands) {
+      bad <- inv[, list(n = data.table::uniqueN(get(col))), by = list(blockID, standID)][n > 1L]
+      stop("standInventory: stand(s) ", paste(head(bad$standID, 5), collapse = ", "),
            " have more than one ", if (col %in% c("ecoregionGroup", "site_quality"))
              paste(col, "(from their pixel groups)") else col)
+    }
   }
 
   # one row per stand: its first pixel's pixel group gives the cohort row
-  st <- inv[order(pixelIndex)][, .SD[1L], by = standID, .SDcols = c("pixelGroup", "topRow", "age")]
+  st <- inv[order(pixelIndex)][, .SD[1L], by = blockID, .SDcols = c("standID", "pixelGroup", "topRow", "age")]
   pgOrder <- match(st$pixelGroup, unique(cohortData$pixelGroup))
-  st <- st[order(pgOrder, standID)]
+  st <- st[order(pgOrder, blockID)]
   stands <- top[st$topRow]
   stands[, topRow := NULL]
-  standIDs <- st$standID
-  storage.mode(standIDs) <- storage.mode(cohortData$pixelGroup)
+  blockIDs <- st$blockID
+  storage.mode(blockIDs) <- storage.mode(cohortData$pixelGroup)
   standAges <- if (is.integer(cohortData$age)) as.integer(floor(st$age)) else st$age
-  stands[, `:=`(pixelGroup = standIDs, age = standAges)]
+  stands[, `:=`(pixelGroup = blockIDs, age = standAges)]
+  data.table::setattr(stands, "standLookup", data.table(blockID = st$blockID, standID = st$standID))
   stands[]
+}
+
+# ws3StandArea(): forested area per stand for the inventory path, data.table(pixelGroup, area_ha)
+# (pixelGroup = block ID), with attribute "cellArea_ha". Every planned cell counts as the mean true
+# area of the planned cells (terra::cellSize(transform = TRUE)), so the LP's stand areas (cell count x
+# that area) and the raster allocation, given the same area per cell, agree, and the total is the
+# true forested area.
+ws3StandArea <- function(standMap) {
+  ids <- terra::values(standMap, mat = FALSE)
+  planned <- !is.na(ids)
+  cellArea <- if (any(planned)) {
+    mean(terra::values(terra::cellSize(standMap, unit = "ha", transform = TRUE), mat = FALSE)[planned])
+  } else NA_real_
+  out <- data.table(pixelGroup = ids[planned])[, list(area_ha = .N * cellArea), by = pixelGroup]
+  data.table::setattr(out, "cellArea_ha", cellArea)
+  out
 }
