@@ -109,3 +109,67 @@ def _ws3_exact_age(fr):
   reticulate::py_eval("_ws3_exact_age")(fr)
   invisible(fr)
 }
+
+# ws3AllocateSpatial(): allocate the solved schedule of the current period to cells, writing one
+# clearcut_<year>.tif (and null_<year>.tif) per year of the period into outDir.
+#
+# Arguments:
+#   fm           ws3 ForestModel, with the solution applied (applyWs3Solution)
+#   hdtTable     data.table(hash_val, <one column per theme, in theme order>), as returned by
+#                buildInventoryRaster()$hdt_table. The number of theme columns must equal the
+#                model's theme count (fm.nthemes()), which also sets the all-wildcard mask.
+#   invPath      path of the inventory GeoTIFF (buildInventoryRaster()$path)
+#   outDir       folder to write the rasters into
+#   baseYear     calendar year of the period's first year
+#   periodLength years per period
+#
+# Returns the ws3.spatial.ForestRaster, invisibly.
+ws3AllocateSpatial <- function(fm, hdtTable, invPath, outDir, baseYear, periodLength) {
+  py_main <- reticulate::import_main()
+  py_main$`_ws3fm`             <- fm
+  py_main$`_ws3_hdt_table`     <- reticulate::r_to_py(hdtTable)
+  py_main$`_ws3_inv_path`      <- as.character(invPath)
+  py_main$`_ws3_snk_path`      <- as.character(outDir)
+  py_main$`_ws3_base_year`     <- as.integer(baseYear)
+  py_main$`_ws3_period_length` <- as.integer(periodLength)
+
+  reticulate::py_run_string("
+import ws3.common as _ws3c, ws3.spatial as _ws3s
+# One theme column per model theme, in theme order (the 3 LandR dev type columns by default),
+# checked before anything below changes the model
+_theme_cols = [c for c in _ws3_hdt_table.columns if c != 'hash_val']
+if len(_theme_cols) != _ws3fm.nthemes():
+    raise ValueError('ws3AllocateSpatial: the inventory table has %d theme columns (%s), the ws3 model %d themes'
+                     % (len(_theme_cols), ', '.join(_theme_cols), _ws3fm.nthemes()))
+# Workaround for ws3 (<= 1.0.5, main 2026-08): a transition with no age condition is stored
+# under age -1, and ForestModel.apply_action() falls back to it, but
+# ForestRaster.allocate_schedule() looks transitions up by exact age, with no fallback, and
+# raises KeyError: ('null', 9). Copy each age -1 transition to every age that has none: the
+# same target, so the aspatial model is unchanged. Remove once ws3 falls back to -1 there.
+for _dt in _ws3fm.dtypes.values():
+    for (_acode, _age), _target in list(_dt.transitions.items()):
+        if _age == -1:
+            for _a in range(0, _ws3fm.max_age + 1):
+                _dt.transitions.setdefault((_acode, _a), _target)
+_hdt_map = {
+    int(row['hash_val']): tuple(row[c] for c in _theme_cols)
+    for _, row in _ws3_hdt_table.iterrows()
+}
+_fr = _ws3s.ForestRaster(
+    hdt_map          = _hdt_map,
+    hdt_func         = _ws3c.hash_dt,
+    src_path         = _ws3_inv_path,
+    snk_path         = _ws3_snk_path,
+    acode_map        = {'clearcut': 'clearcut', 'null': 'null'},  # every applied action needs a sink
+    forestmodel      = _ws3fm,
+    base_year        = _ws3_base_year,
+    period_length    = _ws3_period_length,
+    horizon          = 1,
+    piggyback_acodes = {}
+)
+")
+  fr <- reticulate::py_eval("_fr", convert = FALSE)
+  ws3ExactAgeAllocation(fr)
+  reticulate::py_run_string("_fr.allocate_schedule(mask=tuple(['?'] * _ws3fm.nthemes()), sda_mode='randblk', nthresh=1)")
+  invisible(fr)
+}
