@@ -11,11 +11,9 @@
 library(data.table)
 library(terra)
 
-# devTypeTupleKey lives in the sibling module.
-# ../../../biomass_yieldTablesWS3/R/ resolves correctly from tests/testthat/
-source("../../../biomass_yieldTablesWS3/R/curveCache.R")
-
 # Source this module's helpers — ../../R/ = modules/biomass_ws3Harvest/R/
+source("../../R/devTypeKey.R")
+source("../../R/siteQuality.R")
 source("../../R/inventoryBridge.R")
 source("../../R/harvestBridge.R")
 source("../../R/actionDispatch.R")
