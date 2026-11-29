@@ -9,22 +9,28 @@
 #   base_year     integer    — current calendar year (= time(sim)); used in filename
 #   out_dir       character  — output directory (same dir step 8 reads from)
 #
+#   extraThemes character  — columns of cohortData that are further ws3 themes after the 3 dev
+#                              type columns (e.g. the zone combination); none by default
+#
 # Returns: list(path = character scalar, hdt_table = data.table(hash_val, speciesCode,
-#                                                                site_quality, ecoregionGroup))
+#                                                                site_quality, ecoregionGroup,
+#                                                                <extraThemes>))
 #
 # GeoTIFF band layout (INT4S, nodata=0):
-#   Band 1: ws3.common.hash_dt((speciesCode, site_quality, ecoregionGroup)) for dominant cohort
+#   Band 1: ws3.common.hash_dt((speciesCode, site_quality, ecoregionGroup, <extraThemes>)) for dominant cohort
 #   Band 2: age class in years for dominant cohort, as in buildWs3Inventory (ws3AgeClass)
 #   Band 3: pixelGroup ID (block ID for ForestRaster randblk allocation)
 #
 # Non-forest pixels (NA in pixelGroupMap) are written as 0 in all bands.
 # ForestRaster.__init__ identifies non-forest as band1 == 0.
 
-buildInventoryRaster <- function(cohortData, pixelGroupMap, period_length, base_year, out_dir) {
+buildInventoryRaster <- function(cohortData, pixelGroupMap, period_length, base_year, out_dir,
+                                 extraThemes = character(0)) {
+  themeCols <- c("speciesCode", "site_quality", "ecoregionGroup", extraThemes)
   stopifnot(
     data.table::is.data.table(cohortData),
     inherits(pixelGroupMap, "SpatRaster"),
-    all(c("pixelGroup", "speciesCode", "site_quality", "ecoregionGroup", "age", "B")
+    all(c("pixelGroup", "speciesCode", "site_quality", "ecoregionGroup", "age", "B", extraThemes)
         %in% names(cohortData)),
     length(period_length) == 1L, period_length > 0L,
     length(base_year) == 1L,
@@ -32,27 +38,25 @@ buildInventoryRaster <- function(cohortData, pixelGroupMap, period_length, base_
   )
 
   # ── 1. Dominant cohort per pixelGroup (max B) ─────────────────────────────
-  dom <- dominantCohort(cohortData)[, .(pixelGroup, speciesCode, site_quality, ecoregionGroup, age)]
+  dom <- dominantCohort(cohortData)[, c("pixelGroup", themeCols, "age"), with = FALSE]
 
   # ── 2. Hash unique dev type tuples via ws3.common.hash_dt ─────────────────
   # Import once; hash_dt(tuple) → numpy int32. py_to_r returns R numeric (double),
   # so as.integer() is required for correct INT4S rasterization.
   ws3_common    <- reticulate::import("ws3.common")
-  unique_dtypes <- unique(dom[, .(speciesCode, site_quality, ecoregionGroup)])
+  unique_dtypes <- unique(dom[, themeCols, with = FALSE])
   unique_dtypes[, hash_val := vapply(seq_len(.N), function(i) {
     as.integer(reticulate::py_to_r(
-      ws3_common$hash_dt(reticulate::tuple(speciesCode[i], site_quality[i], ecoregionGroup[i]))
+      ws3_common$hash_dt(do.call(reticulate::tuple, lapply(themeCols, function(cc) unique_dtypes[[cc]][i])))
     ))
   }, integer(1L))]
 
   if (any(unique_dtypes$hash_val == 0L))
     stop("buildInventoryRaster: hash_dt returned 0 for dev-type tuple(s) ",
-         paste(unique_dtypes[hash_val == 0L, paste(speciesCode, site_quality, ecoregionGroup)],
-               collapse = ", "),
+         paste(do.call(paste, unique_dtypes[hash_val == 0L, themeCols, with = FALSE]), collapse = ", "),
          " — 0 is reserved as the non-forest sentinel in the inventory GeoTIFF")
 
-  dom <- merge(dom, unique_dtypes, by = c("speciesCode", "site_quality", "ecoregionGroup"),
-               all.x = TRUE)
+  dom <- merge(dom, unique_dtypes, by = themeCols, all.x = TRUE)
 
   # ── 3. Age class and block ID ────────────────────────────────────────
   dom[, age_class := ws3AgeClass(age, period_length)]
@@ -82,7 +86,7 @@ buildInventoryRaster <- function(cohortData, pixelGroupMap, period_length, base_
   # ── 5. Return path (scalar string) + hdt_table ────────────────────────────
   list(
     path      = as.character(inv_path),
-    hdt_table = unique_dtypes[, .(hash_val, speciesCode, site_quality, ecoregionGroup)]
+    hdt_table = unique_dtypes[, c("hash_val", themeCols), with = FALSE]
   )
 }
 
