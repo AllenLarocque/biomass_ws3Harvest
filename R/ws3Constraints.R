@@ -216,6 +216,10 @@ ws3AddConstraintRules <- function(fm, rules, zoneAreas = NULL, period = NULL, mi
     data.table(zoneLayer = as.character(z), period = rep(as.integer(t), length(z)))
   }))
   if (!nrow(overLimit)) overLimit <- data.table(zoneLayer = character(), period = integer())
+  for (z in unique(overLimit$zoneLayer))
+    message("ws3AddConstraintRules: zone ", z, " is over its young-area limit with no harvest in period(s) ",
+            paste(overLimit[zoneLayer == z]$period, collapse = ", "),
+            ": no harvest there in those periods, and its share constraint is dropped for them")
 
   ## operability per zone combination
   oper <- data.table::rbindlist(lapply(combos, function(combo) {
