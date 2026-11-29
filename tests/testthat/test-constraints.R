@@ -1,0 +1,356 @@
+# The shared THLB (`thlb`, behind `useThlb`) and harvest constraints (`harvestConstraints`, behind
+# `useHarvestConstraints`) in the plan, on the toy landscape of helper-toyRun.R:
+# 100 cells of 1 ha, pixel groups 1 (cells 1-25, age 60), 2 (26-50, age 80), 3 (51-75, age 30) and
+# 4 (76-100, age 100). In 2011-2020 the default plan cuts 8 cells of pixel group 2 and cells 76-95
+# of pixel group 4, and none of pixel groups 1 and 3.
+
+## a zone raster like pixelGroupMap: one layer per element of `cells` (1 inside, NA outside)
+zoneRaster <- function(cells, template = toyLandscape()$pixelGroupMap) {
+  layers <- lapply(cells, function(cc) {
+    v <- rep(NA_real_, terra::ncell(template))
+    v[cc] <- 1
+    terra::setValues(terra::rast(template), v)
+  })
+  out <- terra::rast(layers)
+  names(out) <- names(cells)
+  out
+}
+
+## harvestConstraints in the integrationSchemas layout
+toyConstraints <- function(cells, ...) {
+  rules <- toyRules(...)
+  rules[, `:=`(category = "test", source = "test")]
+  list(zones = zoneRaster(cells), rules = rules)
+}
+
+thlbRaster <- function(outside = integer(), template = toyLandscape()$pixelGroupMap) {
+  v <- rep(1, terra::ncell(template))
+  v[outside] <- NA
+  terra::setValues(terra::rast(template), v)
+}
+
+cutCells <- function(run, years = 2011:2020) sort(unlist(run$cuts[as.character(years)], use.names = FALSE))
+
+## ── reading the objects: no ws3 needed ─────────────────────────────────────
+
+test_that("harvestConstraints is checked lightly, by column name, as simpleHarvestPlanning does", {
+  tmpl <- toyLandscape()$pixelGroupMap
+  hc <- toyConstraints(list(A = 1:10, B = 5:20, unused = 30:40),
+                       list(zoneLayer = "A", type = "noHarvest"),
+                       list(zoneLayer = "B", type = "minAge", minAge = 70))
+  out <- readHarvestConstraints(hc, tmpl)
+  expect_identical(names(out$zones), c("A", "B"))         # only the layers rules name
+  expect_identical(out$rules$zoneLayer, c("A", "B"))
+  ## factors read as their labels
+  hcF <- hc; hcF$rules <- data.table::copy(hc$rules)[, type := factor(type)]
+  expect_identical(readHarvestConstraints(hcF, tmpl)$rules$type, c("noHarvest", "minAge"))
+  ## no rules: nothing to apply
+  expect_identical(nrow(readHarvestConstraints(list(zones = NULL, rules = hc$rules[0]), tmpl)$rules), 0L)
+  expect_null(readHarvestConstraints(list(zones = NULL, rules = hc$rules[0]), tmpl)$zones)
+
+  expect_error(readHarvestConstraints(list(hc$zones), tmpl), "must be a list with elements zones and rules")
+  expect_error(readHarvestConstraints(list(zones = hc$zones, rules = hc$rules[, -"type"]), tmpl),
+               "rules is missing column\\(s\\): type")
+  expect_error(readHarvestConstraints(list(zones = NULL, rules = hc$rules), tmpl),
+               "zones must be a SpatRaster when there are rules")
+  bad <- hc; bad$rules <- data.table::copy(hc$rules)[2, zoneLayer := "C"]
+  expect_error(readHarvestConstraints(bad, tmpl), "name zone layer\\(s\\) not in zones: C")
+  bad <- hc; bad$rules <- data.table::copy(hc$rules)[2, minAge := NA]
+  expect_error(readHarvestConstraints(bad, tmpl), "rule B:minAge \\(minAge\\) needs column minAge")
+  bad <- hc; bad$rules <- toyRules(list(zoneLayer = "A", type = "maxShareBelowAge", maxShare = 1.5, belowAge = 20))
+  expect_error(readHarvestConstraints(bad, tmpl), "maxShare must be in \\(0, 1\\]")
+  bad <- hc; bad$zones <- terra::aggregate(hc$zones, 2)
+  expect_error(readHarvestConstraints(bad, tmpl), "geometry .* differs from pixelGroupMap")
+  ## notThlb is reserved only when the THLB is read
+  nt <- hc; names(nt$zones)[1] <- "notThlb"; nt$rules <- data.table::copy(hc$rules)[1, zoneLayer := "notThlb"]
+  expect_error(readHarvestConstraints(nt, tmpl, useThlb = TRUE),
+               "harvestConstraints: the zone name 'notThlb' is reserved .* when useThlb is TRUE")
+  expect_identical(names(readHarvestConstraints(nt, tmpl)$zones), c("notThlb", "B"))
+  ## names that cannot be a ws3 theme value
+  for (nm in c("none", "a+b", "a|b")) {
+    bad <- hc; names(bad$zones)[1] <- nm; bad$rules <- data.table::copy(hc$rules)[1, zoneLayer := nm]
+    expect_error(readHarvestConstraints(bad, tmpl), "harvestConstraints: zone name\\(s\\) .* cannot be used",
+                 label = nm)
+  }
+  ## zone layers hold 1 and NA only, so every planner reads the same membership
+  for (v in c(0, 2, 0.5)) {
+    vals <- terra::values(hc$zones); vals[30, "B"] <- v
+    bad <- hc; bad$zones <- terra::setValues(terra::rast(hc$zones), vals)
+    expect_error(readHarvestConstraints(bad, tmpl),
+                 paste0("harvestConstraints\\$zones layer B has values other than 1 and NA \\(", v, "\\)"),
+                 label = v)
+  }
+  vals <- terra::values(hc$zones); vals[1, "unused"] <- 5   # a layer no rule names is not read
+  bad <- hc; bad$zones <- terra::setValues(terra::rast(hc$zones), vals)
+  expect_silent(readHarvestConstraints(bad, tmpl))
+})
+
+test_that("an unsupported rule type stops, naming it, unless skipUnsupported drops it with a warning", {
+  tmpl <- toyLandscape()$pixelGroupMap
+  hc <- toyConstraints(list(A = 1:10, B = 5:20),
+                       list(zoneLayer = "A", type = "noHarvest"),
+                       list(zoneLayer = "B", type = "maxCutblockSize"))
+  expect_error(readHarvestConstraints(hc, tmpl),
+               "not supported by biomass_ws3Harvest: maxCutblockSize \\(rule\\(s\\) B:maxCutblockSize\\).*skipUnsupportedConstraints")
+  expect_warning(out <- readHarvestConstraints(hc, tmpl, skipUnsupported = TRUE),
+                 "maxCutblockSize.*These rules are ignored")
+  expect_identical(out$rules$zoneLayer, "A")
+  expect_identical(names(out$zones), "A")
+})
+
+test_that("thlb: value 1 is operable; NA, 0 and fractions below 1 are not", {
+  tmpl <- toyLandscape()$pixelGroupMap
+  v <- rep(1, 100); v[1:3] <- c(NA, 0, 0.5)
+  expect_identical(readThlb(terra::setValues(terra::rast(tmpl), v), tmpl), c(FALSE, FALSE, FALSE, rep(TRUE, 97)))
+  expect_error(readThlb(NULL, tmpl), "useThlb is TRUE but thlb is not supplied")
+  expect_error(readThlb(terra::aggregate(thlbRaster(), 2), tmpl), "thlb geometry .* differs from pixelGroupMap")
+})
+
+test_that("zoneStands() splits stands by zone combination, with new block IDs and a matching map", {
+  L <- toyLandscape()
+  stands <- data.table::copy(L$cohortData)[, site_quality := "high"]
+  pgm <- L$pixelGroupMap
+  pgm[95:100] <- 0                                       # no cohorts: not a stand
+  member <- data.frame(A = seq_len(100) %in% c(1:10, 30), notThlb = seq_len(100) %in% 1:5)
+  out <- zoneStands(stands, pgm, member)
+  ## blocks in stand order, then by each combination's first cell
+  expect_identical(out$stands$zoneCombo, c("A+notThlb", "A", "none", "none", "A", "none", "none"))
+  expect_identical(out$stands$pixelGroup, 1:7)
+  expect_identical(out$stands$age, c(60L, 60L, 60L, 80L, 80L, 30L, 100L))
+  expect_identical(out$standLookup$standID, c(1L, 1L, 1L, 2L, 2L, 3L, 4L))
+  m <- terra::values(out$standMap, mat = FALSE)
+  expect_identical(m[c(1, 6, 11, 26, 30, 51, 76, 95)], c(1L, 2L, 3L, 4L, 5L, 6L, 7L, NA))
+  expect_identical(sum(!is.na(m)), 94L)
+  ## no zone columns: one combination, "none"
+  out0 <- zoneStands(stands, L$pixelGroupMap, data.frame(row.names = 1:100))
+  expect_identical(unique(out0$stands$zoneCombo), "none")
+  expect_identical(out0$stands$pixelGroup, 1:4)
+})
+
+## ── module (needs ws3) ──────────────────────────────────────────────────────
+
+test_that("the new parameters are declared, FALSE by default, and thlb and harvestConstraints are inputs", {
+  skip_if_not_installed("SpaDES.core")
+  md <- SpaDES.core::moduleMetadata(module = "biomass_ws3Harvest", path = bwhModulePath())
+  prm <- md$parameters
+  for (p in c("useThlb", "useHarvestConstraints", "skipUnsupportedConstraints"))
+    expect_identical(prm$default[[match(p, prm$paramName)]], FALSE, label = p)
+  expect_true(all(c("thlb", "harvestConstraints") %in% md$inputObjects$objectName))
+})
+
+test_that("defaults unchanged: thlb and harvestConstraints are ignored unless asked for", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  ref <- readRDS(file.path("fixtures", "defaultRun_base.rds"))
+  hc <- toyConstraints(list(A = 1:100), list(zoneLayer = "A", type = "noHarvest"))
+  for (prm in list(list(), list(useThlb = FALSE, useHarvestConstraints = FALSE,
+                                skipUnsupportedConstraints = FALSE))) {
+    run <- toyRun(prm, objects = list(thlb = thlbRaster(1:100), harvestConstraints = hc))
+    st <- toyRunState(run)
+    exact <- setdiff(names(ref), "ws3HarvestSchedule")
+    expect_identical(st[exact], ref[exact])
+    expect_equal(st$ws3HarvestSchedule$vol_harvested, ref$ws3HarvestSchedule$vol_harvested,
+                 tolerance = 1e-6)
+  }
+})
+
+test_that("a THLB covering every stand and no rules give the default plan and cut cells", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  ref <- toyRunState(toyRun())
+  hc <- toyConstraints(list(A = 1:10), list(zoneLayer = "A", type = "minAge", minAge = 10))
+  for (prm in list(list(useThlb = TRUE), list(useThlb = TRUE, useHarvestConstraints = TRUE))) {
+    st <- toyRunState(toyRun(prm, objects = list(thlb = thlbRaster(), harvestConstraints = hc)))
+    expect_identical(st[names(st) != "ws3HarvestSchedule"], ref[names(ref) != "ws3HarvestSchedule"])
+    expect_equal(st$ws3HarvestSchedule$vol_harvested, ref$ws3HarvestSchedule$vol_harvested,
+                 tolerance = 1e-6)
+  }
+})
+
+test_that("useThlb and useHarvestConstraints need their objects", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  expect_error(toyRun(list(useThlb = TRUE), end = 2011), "useThlb is TRUE but thlb is not supplied")
+  expect_error(toyRun(list(useHarvestConstraints = TRUE), end = 2011),
+               "useHarvestConstraints is TRUE but harvestConstraints is not supplied")
+})
+
+test_that("no planned row in a noHarvest zone", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  zone <- c(41:50, 76:100)
+  ref <- toyRun(list(writeDisturbanceTable = TRUE), end = 2021)
+  expect_gt(sum(ref$sim$disturbanceTable$pixelIndex %in% zone), 0)   # cut without the rule
+  run <- toyRun(list(writeDisturbanceTable = TRUE, useHarvestConstraints = TRUE), end = 2021,
+                objects = list(harvestConstraints = toyConstraints(list(reserve = zone),
+                                                                   list(zoneLayer = "reserve", type = "noHarvest"))))
+  dt <- run$sim$disturbanceTable
+  expect_gt(nrow(dt), 0)
+  expect_false(any(dt$pixelIndex %in% zone))
+  expect_false(any(cutCells(run, 2011:2021) %in% zone))
+})
+
+test_that("no planned row younger than a zone's minAge, the largest over overlapping zones", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  age <- L$cohortData$age[terra::values(L$pixelGroupMap, mat = FALSE)]   # no growth in the toy run
+  ref <- toyRun(end = 2021)
+  expect_gt(sum(cutCells(ref, 2011:2021) %in% 76:90), 0)
+  expect_gt(sum(cutCells(ref, 2011:2021) %in% 26:50), 0)
+  ## old: cells 76-90 at 110 (above pixel group 4's 100); mid: cells 26-100 at 50; PG2 (80) passes mid.
+  ## The larger floor comes first, in the layers and the rules, so a last-match rule would give 50
+  hc <- toyConstraints(list(old = 76:90, mid = 26:100),
+                       list(zoneLayer = "old", type = "minAge", minAge = 110),
+                       list(zoneLayer = "mid", type = "minAge", minAge = 50))
+  run <- toyRun(list(writeDisturbanceTable = TRUE, useHarvestConstraints = TRUE), end = 2021,
+                objects = list(harvestConstraints = hc))
+  ## and the other order gives the same cuts
+  hcRev <- toyConstraints(list(mid = 26:100, old = 76:90),
+                          list(zoneLayer = "mid", type = "minAge", minAge = 50),
+                          list(zoneLayer = "old", type = "minAge", minAge = 110))
+  runRev <- toyRun(list(writeDisturbanceTable = TRUE, useHarvestConstraints = TRUE), end = 2021,
+                   objects = list(harvestConstraints = hcRev))
+  expect_identical(runRev$cuts, run$cuts)
+  px <- run$sim$disturbanceTable$pixelIndex
+  floorAge <- pmax(40, ifelse(seq_len(100) %in% 26:100, 50, 0), ifelse(seq_len(100) %in% 76:90, 110, 0))
+  expect_gt(length(px), 0)
+  expect_true(all(age[px] >= floorAge[px]))
+  expect_false(any(px %in% 76:90))
+  expect_gt(sum(px %in% c(26:50, 91:100)), 0)   # cells passing both floors are still cut
+  ## a zone's minimum age alone: old pixel group 2 (80) not cut under a 90 floor
+  run2 <- toyRun(list(useHarvestConstraints = TRUE), end = 2021,
+                 objects = list(harvestConstraints = toyConstraints(list(z = 26:50),
+                                                                    list(zoneLayer = "z", type = "minAge", minAge = 90))))
+  expect_false(any(cutCells(run2, 2011:2021) %in% 26:50))
+})
+
+test_that("rotation acts as a minimum operable age", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  rot <- toyRun(list(useHarvestConstraints = TRUE), end = 2021,
+                objects = list(harvestConstraints = toyConstraints(list(z = 76:90),
+                                                                   list(zoneLayer = "z", type = "rotation", rotationAge = 110))))
+  minA <- toyRun(list(useHarvestConstraints = TRUE), end = 2021,
+                 objects = list(harvestConstraints = toyConstraints(list(z = 76:90),
+                                                                    list(zoneLayer = "z", type = "minAge", minAge = 110))))
+  expect_false(any(cutCells(rot, 2011:2021) %in% 76:90))
+  expect_gt(length(cutCells(rot, 2011:2021)), 0)
+  expect_identical(rot$cuts, minA$cuts)
+})
+
+## young share of `zone` in each year 2011-2020, on true cell areas: the zone's cells cut so far
+## plus its initially young cells still young, over the zone's area in the model
+yearlyYoungShare <- function(run, zone, below, ages, template) {
+  area <- terra::values(terra::cellSize(template, unit = "ha", transform = TRUE), mat = FALSE)
+  vapply(2011:2020, function(y) {
+    cut <- cutCells(run, 2011:y)
+    young <- zone[ages[zone] + (y - 2011) < below & !zone %in% cut]
+    sum(area[c(intersect(cut, zone), young)]) / sum(area[zone])
+  }, numeric(1))
+}
+
+test_that("a zone's young share stays at or below maxShare in every year of the period", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  zone <- 51:100
+  age <- L$cohortData$age[terra::values(L$pixelGroupMap, mat = FALSE)]
+  ref <- toyRun(end = 2020)
+  expect_gt(max(yearlyYoungShare(ref, zone, 20, age, L$pixelGroupMap)), 0.2)   # binding without the rule
+  hc <- toyConstraints(list(z = zone), list(zoneLayer = "z", type = "maxShareBelowAge",
+                                            maxShare = 0.2, belowAge = 20))
+  run <- toyRun(list(useHarvestConstraints = TRUE), end = 2020, objects = list(harvestConstraints = hc))
+  share <- yearlyYoungShare(run, zone, 20, age, L$pixelGroupMap)
+  expect_true(all(share <= 0.2 + 1e-6), info = paste(round(share, 4), collapse = " "))
+  expect_gt(sum(cutCells(run) %in% zone), 0)    # the zone is still harvested
+  ## the rows reach the problem: the share changed the plan
+  expect_false(identical(run$cuts, ref$cuts))
+})
+
+test_that("a zone over its share limit at the start of a period gets no harvest in it, with a message", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  L$cohortData[pixelGroup == 3L, age := 10L]     # cells 51-75 young: 50 % of the zone
+  zone <- 51:100
+  ref <- toyRun(end = 2020, objects = L)
+  expect_gt(sum(cutCells(ref) %in% zone), 0)
+  hc <- toyConstraints(list(z = zone), list(zoneLayer = "z", type = "maxShareBelowAge",
+                                            maxShare = 0.2, belowAge = 20))
+  run <- toyRun(list(useHarvestConstraints = TRUE), end = 2020,
+                objects = c(L, list(harvestConstraints = hc)))
+  expect_false(any(cutCells(run) %in% zone))
+  expect_gt(length(cutCells(run)), 0)            # harvest goes on elsewhere
+  expect_true(any(grepl("zone z is over its young-area limit with no harvest in period\\(s\\) 1", run$messages)))
+})
+
+test_that("stands outside the THLB are never cut, but count in their zones' areas", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  outside <- 76:90
+  ref <- toyRun(end = 2021)
+  expect_gt(sum(cutCells(ref, 2011:2021) %in% outside), 0)
+  run <- toyRun(list(useThlb = TRUE), end = 2021, objects = list(thlb = thlbRaster(outside)))
+  expect_false(any(cutCells(run, 2011:2021) %in% outside))
+  expect_gt(length(cutCells(run, 2011:2021)), 0)
+  ## with a share rule on cells 76-100: the zone's area is all 25 cells, not the 10 in the THLB
+  zone <- 76:100
+  hc <- toyConstraints(list(z = zone), list(zoneLayer = "z", type = "maxShareBelowAge",
+                                            maxShare = 0.2, belowAge = 20))
+  run2 <- toyRun(list(useThlb = TRUE, useHarvestConstraints = TRUE), end = 2020,
+                 objects = list(thlb = thlbRaster(outside), harvestConstraints = hc))
+  cellArea <- mean(terra::values(terra::cellSize(L$pixelGroupMap, unit = "ha", transform = TRUE), mat = FALSE))
+  expect_equal(ws3ZoneAreas(run2$sim$.ws3fm, "z"), c(z = 25 * cellArea), tolerance = 1e-9)
+  cut <- cutCells(run2)
+  expect_false(any(cut %in% outside))
+  expect_lte(sum(cut %in% zone), 5)
+  expect_gt(sum(cut %in% zone), 2)               # above 20 % of the 10 THLB cells
+})
+
+test_that("with an unsupported rule the run stops, unless skipUnsupportedConstraints drops it", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  hc <- toyConstraints(list(reserve = 76:100, big = 1:50),
+                       list(zoneLayer = "reserve", type = "noHarvest"),
+                       list(zoneLayer = "big", type = "maxCutblockSize"))
+  expect_error(toyRun(list(useHarvestConstraints = TRUE), end = 2011, objects = list(harvestConstraints = hc)),
+               "not supported by biomass_ws3Harvest: maxCutblockSize")
+  run <- toyRun(list(useHarvestConstraints = TRUE, skipUnsupportedConstraints = TRUE), end = 2020,
+                objects = list(harvestConstraints = hc), allowWarnings = "maxCutblockSize")
+  expect_true(any(grepl("These rules are ignored", run$warnings)))
+  only <- toyRun(list(useHarvestConstraints = TRUE), end = 2020,
+                 objects = list(harvestConstraints = toyConstraints(list(reserve = 76:100),
+                                                                    list(zoneLayer = "reserve", type = "noHarvest"))))
+  expect_identical(run$cuts, only$cuts)
+})
+
+test_that("with constraints on a non-equal-area grid, the LP counts true areas", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  crs <- "+proj=lcc +lat_0=0 +lon_0=-95 +lat_1=49 +lat_2=77 +x_0=0 +y_0=0 +datum=WGS84 +units=m"
+  pgm <- terra::rast(nrows = 10, ncols = 10, xmin = 0, xmax = 1000, ymin = 2000000, ymax = 2001000, crs = crs)
+  L$pixelGroupMap <- terra::setValues(pgm, terra::values(L$pixelGroupMap, mat = FALSE))
+  hc <- toyConstraints(list(z = 1:10), list(zoneLayer = "z", type = "minAge", minAge = 50))
+  hc$zones <- zoneRaster(list(z = 1:10), L$pixelGroupMap)
+  run <- toyRun(list(useHarvestConstraints = TRUE), end = 2011, objects = c(L, list(harvestConstraints = hc)))
+  trueArea <- terra::values(terra::cellSize(L$pixelGroupMap, unit = "ha", transform = TRUE), mat = FALSE)
+  expect_gt(abs(mean(trueArea) - 1), 0.05)
+  lpForest <- reticulate::py_to_r(reticulate::py_eval(
+    "lambda fm: sum(sum(dt._areas[0].values()) for dt in fm.dtypes.values())")(run$sim$.ws3fm))
+  expect_equal(lpForest, sum(trueArea), tolerance = 1e-9)
+  ## a zone's area is its cells x the mean true cell area (not the sum of its own cells' true areas)
+  expect_equal(ws3ZoneAreas(run$sim$.ws3fm, "z", zoneTheme = 4L), c(z = 10 * mean(trueArea)), tolerance = 1e-9)
+  expect_gt(abs(10 * mean(trueArea) - sum(trueArea[1:10])), 1e-4)   # 4e-4 ha here, far above the 1e-9 tolerance
+})
+
+test_that("useThlb with a THLB of NA everywhere: the run finishes, cutting nothing, without warnings", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  run <- toyRun(list(useThlb = TRUE), end = 2021, objects = list(thlb = thlbRaster(1:100)))  # no unexpected warning
+  expect_identical(length(cutCells(run, 2011:2021)), 0L)
+  expect_identical(run$warnings, character())
+  expect_identical(run$sim$cohortData, toyLandscape()$cohortData)
+})

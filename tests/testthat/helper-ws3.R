@@ -3,7 +3,7 @@
 # Two zones (A, B), three development types (d1, d2, d3), three 10-year periods. Each stand is
 # one row of the stand table; its zone memberships become one zone-combination theme.
 
-if (file.exists("../../R/ws3Constraints.R")) source("../../R/ws3Constraints.R")
+source("../../R/ws3Constraints.R")
 
 ## declare the pinned Python requirements before Python starts (a no-op once it has started)
 if (requireNamespace("reticulate", quietly = TRUE) && !reticulate::py_available(initialize = FALSE)) {

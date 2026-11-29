@@ -2,6 +2,23 @@
 
 ## New parameters (defaults keep the previous behaviour)
 
+* `useThlb` (FALSE): only cells where `thlb` is 1 are harvested; the others stay in the ws3 model
+  and count in their zones' areas.
+* `useHarvestConstraints` (FALSE): the rules of `harvestConstraints` (noHarvest, minAge, rotation,
+  maxShareBelowAge) become native ws3 operability rules and LP rows; a zone over its young-area
+  limit at the start of a period gets no harvest in that period (with a message).
+* `skipUnsupportedConstraints` (FALSE): rules of other types are dropped with a warning instead of
+  stopping the run.
+* With `useThlb` or `useHarvestConstraints`, stand areas are the mean true cell area per cell, as
+  with `useStandInventory`.
+
+| Behaviour | At the defaults | With `useThlb` / `useHarvestConstraints` |
+|---|---|---|
+| ws3 themes | 3 (species, site quality, ecoregion) | 4 (plus the zone combination) |
+| Operability | `ws3MinHarvestAge` everywhere | per zone combination; none outside the THLB or in `noHarvest` zones |
+| LP rows | objective, even flow | plus one young-area row per `maxShareBelowAge` rule and period |
+| Area per cell | (x resolution)^2 (or true area with `useStandInventory`) | mean true cell area |
+
 * `writeDisturbanceTable` (FALSE): the `harvest` event appends the year's clearcut cells to the
   shared `disturbanceTable` as planned rows (package disturbanceTable): whole-pixel clearcuts with
   `speciesCode`, `ageMin`, `ageMax` NA, `severity` 1, `type` "clearcut", `source`

@@ -28,6 +28,8 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `ws3YieldCurves` | named list | `biomass_yieldTablesWS3` |
 | `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
 | `appliedDisturbances` | `data.table` | Optional; the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
+| `thlb` | `SpatRaster` | Optional; read only with `useThlb = TRUE`. 1 = in the timber harvesting land base |
+| `harvestConstraints` | `list` | Optional; read only with `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
 
 ### Output Objects
 
@@ -50,6 +52,9 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `writeDisturbanceTable` | `FALSE` | Append each year's clearcut cells to `disturbanceTable` as planned rows |
 | `applyHarvest` | `TRUE` | Clear the year's clearcut cells in `cohortData`/`pixelGroupMap`; `FALSE` leaves them to the module that applies `disturbanceTable` |
 | `harvestPrescription` | `NA` | `prescription` value of the planned rows |
+| `useThlb` | `FALSE` | Harvest only cells where `thlb` is 1; the others stay in the model, unharvested |
+| `useHarvestConstraints` | `FALSE` | Apply the rules of `harvestConstraints` in the ws3 model |
+| `skipUnsupportedConstraints` | `FALSE` | Drop rules of unsupported types with a warning instead of stopping |
 | `planPriority` | `2` | Event priority of `ws3Plan` |
 | `harvestPriority` | `2.5` | Event priority of `harvest` |
 
@@ -95,6 +100,44 @@ Each year with skips, a message gives their number by reason. The skips limit on
 To have another module apply the plan (e.g. `disturbanceApply_LandR`), set `writeDisturbanceTable = TRUE`,
 `applyHarvest = FALSE`, and `harvestPriority` below that module's apply priority.
 
+### THLB and harvest constraints (`useThlb`, `useHarvestConstraints`)
+
+`harvestConstraints` is `list(zones, rules)`: `zones` a SpatRaster on the grid of `pixelGroupMap`, one named
+layer per zone (1 inside, NA outside), and `rules` a data.table with one row per rule (`ruleID`, `zoneLayer`,
+`type`, `minAge`, `maxShare`, `belowAge`, `rotationAge`; other columns are not used), read by column name.
+`thlb` is a SpatRaster on the same grid: cells where it is 1 are operable; NA, 0 and fractions below 1 are not.
+
+Each stand is split by the combination of zones its cells are in, which becomes a 4th ws3 theme. Cells outside
+the THLB are in the reserved zone `notThlb` (a rule zone may not use that name). The rules become native ws3
+constraints:
+
+| Rule type | In the ws3 model |
+|---|---|
+| `noHarvest` | the zone's stands are never operable for clearcut; they stay in the model and count in their zones' areas (as do stands outside the THLB) |
+| `minAge` | minimum operable age: the largest of `ws3MinHarvestAge` and the `minAge`/`rotationAge` of the stand's zones |
+| `rotation` | `rotationAge` counts as a minimum operable age, as `minAge` |
+| `maxShareBelowAge` | one LP row per rule and period: the zone's area younger than `belowAge` right after that period's harvest is at most `maxShare` × the zone's area (every stand of the zone in the model, harvestable or not) |
+| other types | stop the run, unless `skipUnsupportedConstraints = TRUE` drops them with a warning |
+
+- A zone whose young area is over its limit at the start of a period even with no harvest gets no harvest in
+  that period, and its share row is dropped for that period, so the problem stays feasible; a message says so.
+- Ages are in classes of the period length (floored): a minimum age is in effect rounded up to the next class,
+  and `belowAge` up to a multiple of the period length.
+- The share is measured at the start of each period, right after its harvest. Within the period it holds
+  for a zone whose rows are enforced in that period and the one before, as long as the allocation spreads
+  each period's cut evenly over its years.
+- With either parameter (as with `useStandInventory`) every planned cell counts as the mean true cell area
+  of the planned cells (`terra::cellSize(transform = TRUE)`), in the LP and in the spatial allocation, so the
+  two agree. Zone shares are therefore in effect cell-count shares × the mean true cell area: per-cell
+  variation is ignored, and on grids whose cell areas vary strongly the shares are approximate.
+- ws3's spatial allocation cuts whole cells, so a year's cut in a zone whose share cap binds can exceed the
+  cap by up to one cell per zone per year.
+- Zone layers must hold only 1 and NA (other values stop the run, naming the layer). Zone names may not be
+  `none` or contain `+` or `|`; `notThlb` is reserved when `useThlb = TRUE`. At most 30 zone layers (the
+  rule zones, plus `notThlb` with `useThlb`), a limit of the zone-combination encoding.
+- A rule zone with no stand in the model, or whose minimum age is above the model's maximum age, is
+  reported by message.
+
 ## File Structure
 
 ```
@@ -104,6 +147,8 @@ biomass_ws3Harvest/
     ├── inventoryBridge.R    # buildWs3Inventory(): cohortData → WS3 area table
     ├── harvestBridge.R      # applyClearcut(), applyHarvestYear()
     ├── plannedRows.R        # planned rows for disturbanceTable, and which planned cells to skip
+    ├── constraintInputs.R   # reads thlb and harvestConstraints; splits stands by zone combination
+    ├── ws3Constraints.R     # harvest-constraint rules inside the ws3 model
     └── actionDispatch.R     # extensible action registry (clearcut; partial cut slot ready)
 ```
 

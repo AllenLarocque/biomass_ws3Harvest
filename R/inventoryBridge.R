@@ -35,18 +35,21 @@ ws3PixelArea <- function(pixelGroupMap) {
 }
 
 buildWs3Inventory <- function(cohortData, pixelArea, periodLength,
-                               minHarvestAge = 40L) {
+                               minHarvestAge = 40L, extraThemes = character(0)) {
   # cohortData must have columns: pixelGroup, speciesCode, ecoregionGroup,
   #   age, B, site_quality (pre-binned by binSiteQuality)
   # pixelArea: data.table(pixelGroup, area_ha)
   # periodLength: integer, years per WS3 period (for age class binning)
   # minHarvestAge: minimum age, in years, for harvestable flag
+  # extraThemes: names of columns of cohortData appended, in order, to the dev type key as
+  #   further ws3 themes (e.g. the zone combination); none by default
 
   stopifnot(
     is.data.table(cohortData),
     is.data.table(pixelArea),
     all(c("pixelGroup", "speciesCode", "ecoregionGroup", "age", "site_quality", "B") %in% names(cohortData)),
     all(c("pixelGroup", "area_ha") %in% names(pixelArea)),
+    is.character(extraThemes), all(extraThemes %in% names(cohortData)),
     length(periodLength) == 1L, periodLength > 0,
     length(minHarvestAge) == 1L, minHarvestAge >= 0
   )
@@ -61,6 +64,9 @@ buildWs3Inventory <- function(cohortData, pixelArea, periodLength,
 
   # Build dev type key for each cohort (scalar devTypeTupleKey called row-by-row)
   cd[, devTypeKey  := mapply(devTypeTupleKey, speciesCode, site_quality, ecoregionGroup)]
+  if (length(extraThemes))
+    cd[, devTypeKey := do.call(paste, c(list(devTypeKey), lapply(.SD, as.character), sep = "|")),
+       .SDcols = extraThemes]
   cd[, age_class   := ws3AgeClass(age, periodLength)]
   cd[, harvestable := age >= minHarvestAge]
 
