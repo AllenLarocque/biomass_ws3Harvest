@@ -31,7 +31,8 @@ toyRun <- function(moduleParams = list(), params = list(), objects = list(), end
                    allowWarnings = NULL) {
   withr::local_options(spades.useRequire = FALSE, spades.moduleCodeChecks = FALSE)
   params$biomass_ws3Harvest <- modifyList(list(ws3Horizon = 2L, ws3BaseYear = 2011L), moduleParams)
-  objs <- modifyList(toyLandscape(), objects)
+  objs <- toyLandscape()
+  objs[names(objects)] <- objects   # whole objects replaced, not merged element by element
   out <- tempfile("bwhOut")
   skipMessages <- character()
   warns <- character()

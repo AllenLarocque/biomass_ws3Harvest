@@ -1,0 +1,265 @@
+# standInventory read through `useStandInventory`: stand age, leading species and stand ID come
+# from the shared stand inventory; ecoregion and site quality still come from cohortData
+
+## A landscape with several cohorts per pixel group: 100 cells of 1 ha in 5 pixel groups (20
+## cells each), two ecoregions. In pixel groups 1 and 5 the species of the largest cohort is not
+## the species with the largest summed biomass, and everywhere the largest cohort's age differs
+## from the biomass-weighted age, so an inventory built with another rule gives other stands.
+## No two cohorts of a pixel group tie for the largest biomass.
+richLandscape <- function() {
+  pgm <- terra::rast(nrows = 10, ncols = 10, xmin = 0, xmax = 1000, ymin = 0, ymax = 1000,
+                     crs = "EPSG:3005")
+  pgm <- terra::setValues(pgm, rep(1:5, each = 20))
+  cohortData <- data.table::data.table(
+    pixelGroup     = c(1L, 1L, 1L, 2L, 2L, 3L, 3L, 4L, 4L, 5L, 5L, 5L),
+    speciesCode    = c("Pice_mar", "Pice_gla", "Pice_gla", "Pice_gla", "Pice_mar", "Pice_mar",
+                       "Pice_gla", "Pice_mar", "Pice_gla", "Pice_gla", "Pice_mar", "Pice_mar"),
+    ecoregionGroup = c("E1", "E1", "E1", "E1", "E1", "E1", "E1", "E2", "E2", "E2", "E2", "E2"),
+    age            = c(70L, 40L, 30L, 90L, 20L, 30L, 50L, 100L, 60L, 80L, 80L, 70L),
+    B              = c(4000L, 3000L, 2000L, 6000L, 1000L, 3000L, 1500L, 7000L, 500L, 5000L,
+                       2000L, 3500L))
+  ## Pice_mar grows half as fast in E2: site quality "med" there, "high" elsewhere
+  speciesEcoregion <- data.table::data.table(
+    speciesCode = c("Pice_mar", "Pice_gla", "Pice_mar", "Pice_gla"),
+    ecoregionGroup = c("E1", "E1", "E2", "E2"), maxANPP = c(100, 100, 50, 100))
+  curve <- function(m) data.table::data.table(
+    age = seq(0L, 300L, 10L), vol_m3ha = m * pmin(300, pmax(0, (seq(0, 300, 10) - 20) * 3)))
+  list(cohortData = cohortData, pixelGroupMap = pgm, speciesEcoregion = speciesEcoregion,
+       ws3YieldCurves = list("Pice_mar|high|E1" = curve(1), "Pice_gla|high|E1" = curve(1.2),
+                             "Pice_mar|med|E2" = curve(0.7), "Pice_gla|high|E2" = curve(1.1)))
+}
+
+## The cohorts with site quality, as the plan bins them
+richBinned <- function(L = richLandscape()) {
+  speciesMaxANPP <- L$speciesEcoregion[, list(globalMaxANPP = max(maxANPP)), by = speciesCode]
+  binSiteQuality(L$cohortData, L$speciesEcoregion, speciesMaxANPP, bins = c(0.33, 0.67))
+}
+
+## An inventory built with this module's own rule, written out independently of its code: per
+## pixel group the cohort with the largest biomass gives the age and the leading species; the
+## pixel group is the stand. One row per forested pixel, in the standInventory columns.
+inventoryBwhRule <- function(cohortData, pixelGroupMap, year) {
+  cd <- data.table::as.data.table(cohortData)
+  top <- cd[, list(age = age[B == max(B)][1], leadingSpecies = as.character(speciesCode[B == max(B)][1]),
+                   nMax = sum(B == max(B))), by = pixelGroup]
+  stopifnot(all(top$nMax == 1L))   # no ties, so no tie-break rule is involved
+  pg <- terra::values(pixelGroupMap, mat = FALSE)
+  pix <- data.table::data.table(pixelIndex = seq_along(pg), pixelGroup = pg)[!is.na(pixelGroup) & pixelGroup > 0]
+  inv <- top[pix, on = "pixelGroup", nomatch = NULL]
+  data.table::setorder(inv, pixelIndex)
+  inv[, list(pixelIndex = as.integer(pixelIndex), standID = as.integer(pixelGroup),
+             year = as.integer(year), age = as.numeric(age), leadingSpecies,
+             stratum = NA_character_, curveID = NA_character_, volume = NA_real_)]
+}
+
+## An inventory built with the LandR builder's rule: leading species = largest summed biomass,
+## age = biomass-weighted age
+inventoryLandRRule <- function(cohortData, pixelGroupMap, year) {
+  cd <- data.table::as.data.table(cohortData)
+  sp <- cd[, list(B = sum(B)), by = list(pixelGroup, speciesCode)]
+  data.table::setorderv(sp, c("pixelGroup", "B", "speciesCode"), c(1L, -1L, 1L))
+  lead <- sp[, list(leadingSpecies = speciesCode[1]), by = pixelGroup]
+  grp <- cd[, list(age = sum(B * age) / sum(B)), by = pixelGroup][lead, on = "pixelGroup"]
+  pg <- terra::values(pixelGroupMap, mat = FALSE)
+  pix <- data.table::data.table(pixelIndex = seq_along(pg), pixelGroup = pg)[!is.na(pixelGroup) & pixelGroup > 0]
+  inv <- grp[pix, on = "pixelGroup", nomatch = NULL]
+  data.table::setorder(inv, pixelIndex)
+  inv[, list(pixelIndex = as.integer(pixelIndex), standID = as.integer(pixelGroup),
+             year = as.integer(year), age = as.numeric(age), leadingSpecies,
+             stratum = NA_character_, curveID = NA_character_, volume = NA_real_)]
+}
+
+## ── standsFromInventory(): no ws3 needed ────────────────────────────────────
+
+test_that("an inventory built with the module's own rule gives the module's own stand table", {
+  L <- richLandscape()
+  cd <- richBinned(L)
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
+  stands <- standsFromInventory(inv, cd, L$pixelGroupMap)
+  expect_identical(as.data.frame(stands), as.data.frame(dominantCohort(cd)))
+  expect_identical(names(stands), names(cd))
+  ## the same raster inventory: the stand map is the pixel group map on the inventory's pixels
+  sm <- standMapFromInventory(inv, L$pixelGroupMap)
+  expect_identical(terra::values(sm, mat = FALSE), terra::values(L$pixelGroupMap, mat = FALSE))
+  expect_true(terra::compareGeom(sm, L$pixelGroupMap))
+})
+
+test_that("age and leading species come from the inventory, site quality and ecoregion from LandR", {
+  L <- richLandscape()
+  cd <- richBinned(L)
+  inv <- inventoryLandRRule(L$cohortData, L$pixelGroupMap, 2011)
+  stands <- standsFromInventory(inv, cd, L$pixelGroupMap)
+  data.table::setkey(stands, pixelGroup)
+  expect_identical(stands$pixelGroup, 1:5)
+  ## pixel groups 1 and 5: the largest summed biomass is not the largest cohort's species
+  expect_identical(stands$speciesCode, c("Pice_gla", "Pice_gla", "Pice_mar", "Pice_mar", "Pice_mar"))
+  ## biomass-weighted ages, floored to whole years (the column stays integer)
+  expect_identical(stands$age, c(51L, 80L, 36L, 97L, 76L))
+  expect_identical(stands$ecoregionGroup, c("E1", "E1", "E1", "E2", "E2"))
+  expect_identical(stands$site_quality, c("high", "high", "high", "med", "med"))
+  ## the leading species' largest cohort in the pixel group gives the other columns
+  expect_identical(stands$B, c(3000L, 6000L, 3000L, 7000L, 3500L))
+})
+
+test_that("stands are the inventory's standID, which may split a pixel group", {
+  L <- richLandscape()
+  cd <- richBinned(L)
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
+  inv[pixelIndex %in% 11:20, `:=`(standID = 6L, age = 45)]   # half of pixel group 1
+  stands <- standsFromInventory(inv, cd, L$pixelGroupMap)
+  expect_identical(stands[pixelGroup == 6L, list(speciesCode, ecoregionGroup, site_quality, age)],
+                   data.table::data.table(speciesCode = "Pice_mar", ecoregionGroup = "E1",
+                                          site_quality = "high", age = 45L))
+  expect_identical(stands[pixelGroup == 1L, age], 70L)
+  sm <- terra::values(standMapFromInventory(inv, L$pixelGroupMap), mat = FALSE)
+  expect_identical(sm[11:20], rep(6L, 10))
+  expect_identical(sm[1:10], rep(1L, 10))
+})
+
+test_that("pixels with NA age or leading species are left out of the stands and the stand map", {
+  L <- richLandscape()
+  cd <- richBinned(L)
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
+  inv[standID == 2L, age := NA_real_]
+  inv[pixelIndex %in% 41:60, leadingSpecies := NA_character_]  # pixel group 3
+  stands <- standsFromInventory(inv, cd, L$pixelGroupMap)
+  expect_identical(sort(stands$pixelGroup), c(1L, 4L, 5L))
+  sm <- terra::values(standMapFromInventory(inv, L$pixelGroupMap), mat = FALSE)
+  expect_true(all(is.na(sm[21:60])))
+  expect_identical(sm[c(1, 61, 81)], c(1L, 4L, 5L))
+})
+
+test_that("an empty inventory gives a stand table with no rows and the same columns", {
+  L <- richLandscape()
+  cd <- richBinned(L)
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)[0]
+  stands <- standsFromInventory(inv, cd, L$pixelGroupMap)
+  expect_identical(nrow(stands), 0L)
+  expect_identical(lapply(stands, class), lapply(cd, class))
+  expect_true(all(is.na(terra::values(standMapFromInventory(inv, L$pixelGroupMap), mat = FALSE))))
+})
+
+test_that("a malformed inventory stops, saying what is wrong", {
+  L <- richLandscape()
+  cd <- richBinned(L)
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
+  expect_error(standsFromInventory(inv[, -c("age", "standID")], cd, L$pixelGroupMap),
+               "standInventory is missing column\\(s\\): standID, age")
+  expect_error(standMapFromInventory(inv[, -"pixelIndex"], L$pixelGroupMap),
+               "standInventory is missing column\\(s\\): pixelIndex")
+  expect_error(standsFromInventory(rbind(inv, inv[1]), cd, L$pixelGroupMap), "duplicate pixelIndex")
+  bad <- data.table::copy(inv)[pixelIndex == 1L, standID := 0L]
+  expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "standID")
+  ## a leading species with no cohort in the pixel's pixel group
+  bad <- data.table::copy(inv)[pixelIndex == 1L, leadingSpecies := "Abie_las"]
+  expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "no cohort of their leadingSpecies")
+  ## a pixel the pixel group map has no forest in
+  pgm <- L$pixelGroupMap
+  pgm[1] <- NA
+  expect_error(standsFromInventory(inv, cd, pgm), "no cohort of their leadingSpecies")
+  ## a stand across two ecoregions
+  bad <- data.table::copy(inv)[pixelIndex %in% 61:80, standID := 1L]   # pixel group 4 (E2) into stand 1
+  bad[pixelIndex %in% 61:80, `:=`(leadingSpecies = "Pice_mar", age = 70)]
+  expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "stand.*1.*ecoregion")
+  ## a stand with two ages
+  bad <- data.table::copy(inv)[pixelIndex == 1L, age := 71]
+  expect_error(standsFromInventory(bad, cd, L$pixelGroupMap), "stand.*1.*more than one age")
+})
+
+## ── module (needs ws3) ──────────────────────────────────────────────────────
+
+test_that("useStandInventory is declared, FALSE by default, and standInventory is an input", {
+  skip_if_not_installed("SpaDES.core")
+  md <- SpaDES.core::moduleMetadata(module = "biomass_ws3Harvest", path = bwhModulePath())
+  prm <- md$parameters
+  expect_identical(prm$default[[match("useStandInventory", prm$paramName)]], FALSE)
+  expect_true("standInventory" %in% md$inputObjects$objectName)
+})
+
+test_that("defaults unchanged: an inventory is ignored unless useStandInventory is TRUE", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  ref <- readRDS(file.path("fixtures", "defaultRun_base.rds"))
+  L <- toyLandscape()
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 1999)[, age := 0]  # would stop or cut nothing
+  for (prm in list(list(), list(useStandInventory = FALSE))) {
+    run <- toyRun(prm, objects = list(standInventory = inv))
+    st <- toyRunState(run)
+    exact <- setdiff(names(ref), "ws3HarvestSchedule")
+    expect_identical(st[exact], ref[exact])
+    expect_equal(st$ws3HarvestSchedule$vol_harvested, ref$ws3HarvestSchedule$vol_harvested,
+                 tolerance = 1e-6)
+  }
+})
+
+test_that("an inventory built with the module's own rule gives the default plan and cut cells", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- richLandscape()
+  ## both runs pause before the second plan; the inventory run gets that year's inventory there
+  ref <- toyRun(objects = L, pauseAt = 2020)
+  run <- toyRun(list(useStandInventory = TRUE),
+                objects = c(L, list(standInventory = inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011))),
+                pauseAt = 2020, between = function(sim) {
+                  sim$standInventory <- inventoryBwhRule(sim$cohortData, sim$pixelGroupMap, 2021)
+                  sim
+                })
+  st <- toyRunState(run)
+  stRef <- toyRunState(ref)
+  expect_gt(sum(lengths(stRef$cuts)), 0)
+  expect_gt(length(stRef$cuts[["2021"]]), 0)   # the second plan cuts too
+  expect_identical(st, stRef)
+  ## while an inventory built with another rule (the LandR builder's) gives another plan
+  other <- toyRun(list(useStandInventory = TRUE),
+                  objects = c(L, list(standInventory = inventoryLandRRule(L$cohortData, L$pixelGroupMap, 2011))),
+                  end = 2020)
+  expect_false(identical(toyRunState(other)$cuts, stRef$cuts[as.character(2011:2020)]))
+})
+
+test_that("the run reads the inventory's ages", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- richLandscape()
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)
+  ## too young everywhere: nothing is cut, although the cohorts are old enough
+  run <- toyRun(list(useStandInventory = TRUE), objects = c(L, list(standInventory = inv[, age := 10])),
+                end = 2015)
+  expect_identical(sum(lengths(run$cuts)), 0L)
+  ref <- toyRun(objects = L, end = 2015)
+  expect_gt(sum(lengths(ref$cuts)), 0)
+})
+
+test_that("an inventory for another year stops, naming both years", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- richLandscape()
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2010)
+  expect_error(toyRun(list(useStandInventory = TRUE), objects = c(L, list(standInventory = inv)),
+                      end = 2011),
+               "standInventory is for year 2010 but the simulation year is 2011")
+})
+
+test_that("useStandInventory needs a standInventory with the required columns", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- richLandscape()
+  expect_error(toyRun(list(useStandInventory = TRUE), objects = L, end = 2011),
+               "useStandInventory is TRUE but standInventory is not supplied")
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)[, -c("year", "leadingSpecies")]
+  expect_error(toyRun(list(useStandInventory = TRUE), objects = c(L, list(standInventory = inv)),
+                      end = 2011),
+               "standInventory is missing column\\(s\\): year, leadingSpecies")
+})
+
+test_that("an empty inventory plans no harvest that period, without an error", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- richLandscape()
+  inv <- inventoryBwhRule(L$cohortData, L$pixelGroupMap, 2011)[0]
+  run <- toyRun(list(useStandInventory = TRUE), objects = c(L, list(standInventory = inv)),
+                end = 2015, allowWarnings = "no forest to plan at year 2011")
+  expect_identical(sum(lengths(run$cuts)), 0L)
+  expect_null(run$sim$ws3HarvestSchedule)
+  expect_identical(run$sim$cohortData, L$cohortData)
+  expect_length(run$warnings, 1L)
+})
