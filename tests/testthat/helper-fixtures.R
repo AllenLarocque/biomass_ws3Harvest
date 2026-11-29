@@ -20,7 +20,7 @@ source("../../R/actionDispatch.R")
 source("../../R/spatialBridge.R")
 source("../../R/plannedRows.R")
 source("../../R/standsFromInventory.R")
-if (file.exists("../../R/constraintInputs.R")) source("../../R/constraintInputs.R")
+source("../../R/constraintInputs.R")
 
 # TESTTHAT_WD — absolute path to the project root (4 levels up from tests/testthat/).
 if (nchar(Sys.getenv("TESTTHAT_WD")) == 0L)

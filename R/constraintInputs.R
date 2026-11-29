@@ -15,19 +15,17 @@
 # The zone that holds the cells outside the THLB
 notThlbZone <- "notThlb"
 
-# The rule types the plan can apply, and the parameter columns each one needs
-ws3SupportedConstraintTypes <- function() {
-  list(noHarvest = character(0), minAge = "minAge", rotation = "rotationAge",
-       maxShareBelowAge = c("maxShare", "belowAge"))
-}
-
 # readHarvestConstraints(): list(zones, rules) to apply: `zones` holds only the layers the rules
 # name (NULL when there is no rule), `rules` the rules (character ruleID, zoneLayer and type).
 # A rule of another type than noHarvest, minAge, rotation or maxShareBelowAge stops, naming the
-# type(s) and rule(s); with `skipUnsupported` it is dropped with a warning instead. Stops on missing
+# type(s) and rule(s); with `skipUnsupported` it is dropped with a warning instead. The supported
+# types and their parameter columns are .ws3RuleParams (ws3Constraints.R). Stops on missing
 # columns or parameters, rules naming layers not in `zones`, zones whose geometry differs from
-# `template`, and a zone named "notThlb" (reserved for the cells outside the THLB).
-readHarvestConstraints <- function(harvestConstraints, template, skipUnsupported = FALSE) {
+# `template`, zone layers with values other than 1 and NA, zone names that cannot be a ws3 theme
+# value ("none", or containing "+" or "|"), and, with `useThlb`, a zone named "notThlb" (reserved
+# for the cells outside the THLB).
+readHarvestConstraints <- function(harvestConstraints, template, skipUnsupported = FALSE,
+                                   useThlb = FALSE) {
   if (!is.list(harvestConstraints) || !"rules" %in% names(harvestConstraints))
     stop("harvestConstraints must be a list with elements zones and rules")
   none <- list(zones = NULL, rules = data.table(ruleID = character(), zoneLayer = character(),
@@ -41,7 +39,7 @@ readHarvestConstraints <- function(harvestConstraints, template, skipUnsupported
   for (col in c("ruleID", "zoneLayer", "type"))   # factors would be matched by their codes
     data.table::set(rules, j = col, value = as.character(rules[[col]]))
 
-  supported <- ws3SupportedConstraintTypes()
+  supported <- .ws3RuleParams
   unsupported <- !rules$type %in% names(supported)
   if (any(unsupported)) {
     msg <- paste0("harvestConstraints: rule type(s) not supported by biomass_ws3Harvest: ",
@@ -64,10 +62,24 @@ readHarvestConstraints <- function(harvestConstraints, template, skipUnsupported
   noLayer <- setdiff(rules$zoneLayer, names(zones))
   if (length(noLayer))
     stop("harvestConstraints: rule(s) name zone layer(s) not in zones: ", paste(noLayer, collapse = ", "))
-  if (notThlbZone %in% rules$zoneLayer)
-    stop("harvestConstraints: the zone name '", notThlbZone, "' is reserved for the cells outside the thlb")
+  ruleZones <- unique(rules$zoneLayer)
+  badName <- ruleZones[ruleZones == "none" | grepl("+", ruleZones, fixed = TRUE) |
+                         grepl("|", ruleZones, fixed = TRUE)]
+  if (length(badName))
+    stop("harvestConstraints: zone name(s) ", paste0("'", badName, "'", collapse = ", "),
+         " cannot be used: a zone may not be named 'none' or contain '+' or '|'")
+  if (isTRUE(useThlb) && notThlbZone %in% ruleZones)
+    stop("harvestConstraints: the zone name '", notThlbZone, "' is reserved for the cells outside ",
+         "the thlb when useThlb is TRUE")
   if (!terra::compareGeom(zones, template, stopOnError = FALSE))
     stop("harvestConstraints$zones geometry (extent, resolution or CRS) differs from pixelGroupMap")
+  zones <- zones[[ruleZones]]
+  m <- terra::values(zones, mat = TRUE)
+  for (j in seq_len(ncol(m))) {
+    if (any(!is.na(m[, j]) & m[, j] != 1))
+      stop("harvestConstraints$zones layer ", names(zones)[j], " has values other than 1 and NA (",
+           paste(head(setdiff(unique(m[, j]), c(1, NA)), 5), collapse = ", "), ")")
+  }
 
   for (i in seq_len(nrow(rules))) {
     for (p in supported[[rules$type[i]]]) {
@@ -81,7 +93,7 @@ readHarvestConstraints <- function(harvestConstraints, template, skipUnsupported
              ", not ", val)
     }
   }
-  list(zones = zones[[unique(rules$zoneLayer)]], rules = rules[])
+  list(zones = zones, rules = rules[])
 }
 
 # readThlb(): logical, one value per cell of `template`: TRUE where `thlb` is 1
@@ -95,12 +107,13 @@ readThlb <- function(thlb, template) {
 }
 
 # zoneMembership(): data.frame, one row per cell of `template` and one logical column per zone:
-# the rule zones' layers (non-NA and non-zero inside), then "notThlb" when `operable` is given
+# the rule zones' layers (1 inside, NA outside, as readHarvestConstraints() checks), then "notThlb"
+# when `operable` is given
 zoneMembership <- function(template, zones = NULL, operable = NULL) {
   out <- data.frame(row.names = seq_len(terra::ncell(template)))
   if (!is.null(zones)) {
     m <- terra::values(zones, mat = TRUE)
-    for (j in seq_len(ncol(m))) out[[names(zones)[j]]] <- !is.na(m[, j]) & m[, j] != 0
+    for (j in seq_len(ncol(m))) out[[names(zones)[j]]] <- !is.na(m[, j])
   }
   if (!is.null(operable)) out[[notThlbZone]] <- !operable
   out

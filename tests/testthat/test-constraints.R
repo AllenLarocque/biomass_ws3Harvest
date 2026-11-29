@@ -61,8 +61,28 @@ test_that("harvestConstraints is checked lightly, by column name, as simpleHarve
   expect_error(readHarvestConstraints(bad, tmpl), "maxShare must be in \\(0, 1\\]")
   bad <- hc; bad$zones <- terra::aggregate(hc$zones, 2)
   expect_error(readHarvestConstraints(bad, tmpl), "geometry .* differs from pixelGroupMap")
-  bad <- hc; names(bad$zones)[1] <- "notThlb"; bad$rules <- data.table::copy(hc$rules)[1, zoneLayer := "notThlb"]
-  expect_error(readHarvestConstraints(bad, tmpl), "reserved")
+  ## notThlb is reserved only when the THLB is read
+  nt <- hc; names(nt$zones)[1] <- "notThlb"; nt$rules <- data.table::copy(hc$rules)[1, zoneLayer := "notThlb"]
+  expect_error(readHarvestConstraints(nt, tmpl, useThlb = TRUE),
+               "harvestConstraints: the zone name 'notThlb' is reserved .* when useThlb is TRUE")
+  expect_identical(names(readHarvestConstraints(nt, tmpl)$zones), c("notThlb", "B"))
+  ## names that cannot be a ws3 theme value
+  for (nm in c("none", "a+b", "a|b")) {
+    bad <- hc; names(bad$zones)[1] <- nm; bad$rules <- data.table::copy(hc$rules)[1, zoneLayer := nm]
+    expect_error(readHarvestConstraints(bad, tmpl), "harvestConstraints: zone name\\(s\\) .* cannot be used",
+                 label = nm)
+  }
+  ## zone layers hold 1 and NA only, so every planner reads the same membership
+  for (v in c(0, 2, 0.5)) {
+    vals <- terra::values(hc$zones); vals[30, "B"] <- v
+    bad <- hc; bad$zones <- terra::setValues(terra::rast(hc$zones), vals)
+    expect_error(readHarvestConstraints(bad, tmpl),
+                 paste0("harvestConstraints\\$zones layer B has values other than 1 and NA \\(", v, "\\)"),
+                 label = v)
+  }
+  vals <- terra::values(hc$zones); vals[1, "unused"] <- 5   # a layer no rule names is not read
+  bad <- hc; bad$zones <- terra::setValues(terra::rast(hc$zones), vals)
+  expect_silent(readHarvestConstraints(bad, tmpl))
 })
 
 test_that("an unsupported rule type stops, naming it, unless skipUnsupported drops it with a warning", {
@@ -178,12 +198,20 @@ test_that("no planned row younger than a zone's minAge, the largest over overlap
   ref <- toyRun(end = 2021)
   expect_gt(sum(cutCells(ref, 2011:2021) %in% 76:90), 0)
   expect_gt(sum(cutCells(ref, 2011:2021) %in% 26:50), 0)
-  ## mid: cells 26-100 at 50; old: cells 76-90 at 110 (above pixel group 4's 100); PG2 (80) passes mid
-  hc <- toyConstraints(list(mid = 26:100, old = 76:90),
-                       list(zoneLayer = "mid", type = "minAge", minAge = 50),
-                       list(zoneLayer = "old", type = "minAge", minAge = 110))
+  ## old: cells 76-90 at 110 (above pixel group 4's 100); mid: cells 26-100 at 50; PG2 (80) passes mid.
+  ## The larger floor comes first, in the layers and the rules, so a last-match rule would give 50
+  hc <- toyConstraints(list(old = 76:90, mid = 26:100),
+                       list(zoneLayer = "old", type = "minAge", minAge = 110),
+                       list(zoneLayer = "mid", type = "minAge", minAge = 50))
   run <- toyRun(list(writeDisturbanceTable = TRUE, useHarvestConstraints = TRUE), end = 2021,
                 objects = list(harvestConstraints = hc))
+  ## and the other order gives the same cuts
+  hcRev <- toyConstraints(list(mid = 26:100, old = 76:90),
+                          list(zoneLayer = "mid", type = "minAge", minAge = 50),
+                          list(zoneLayer = "old", type = "minAge", minAge = 110))
+  runRev <- toyRun(list(writeDisturbanceTable = TRUE, useHarvestConstraints = TRUE), end = 2021,
+                   objects = list(harvestConstraints = hcRev))
+  expect_identical(runRev$cuts, run$cuts)
   px <- run$sim$disturbanceTable$pixelIndex
   floorAge <- pmax(40, ifelse(seq_len(100) %in% 26:100, 50, 0), ifelse(seq_len(100) %in% 76:90, 110, 0))
   expect_gt(length(px), 0)
@@ -313,4 +341,16 @@ test_that("with constraints on a non-equal-area grid, the LP counts true areas",
   lpForest <- reticulate::py_to_r(reticulate::py_eval(
     "lambda fm: sum(sum(dt._areas[0].values()) for dt in fm.dtypes.values())")(run$sim$.ws3fm))
   expect_equal(lpForest, sum(trueArea), tolerance = 1e-9)
+  ## a zone's area is its cells x the mean true cell area (not the sum of its own cells' true areas)
+  expect_equal(ws3ZoneAreas(run$sim$.ws3fm, "z", zoneTheme = 4L), c(z = 10 * mean(trueArea)), tolerance = 1e-9)
+  expect_gt(abs(10 * mean(trueArea) - sum(trueArea[1:10])), 1e-4)   # 4e-4 ha here, far above the 1e-9 tolerance
+})
+
+test_that("useThlb with a THLB of NA everywhere: the run finishes, cutting nothing, without warnings", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  run <- toyRun(list(useThlb = TRUE), end = 2021, objects = list(thlb = thlbRaster(1:100)))  # no unexpected warning
+  expect_identical(length(cutCells(run, 2011:2021)), 0L)
+  expect_identical(run$warnings, character())
+  expect_identical(run$sim$cohortData, toyLandscape()$cohortData)
 })

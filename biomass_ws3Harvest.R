@@ -80,7 +80,10 @@ defineModule(sim, list(
                           "gets no harvest in that period and no share constraint for it (with a",
                           "message). Each stand is split by the combination of zones its cells are in",
                           "(one more ws3 theme). Stand areas are true cell areas, as with",
-                          "`useStandInventory`")),
+                          "`useStandInventory`: every cell counts as the mean true cell area, so zone",
+                          "shares are in effect cell-count shares; on grids whose cell areas vary",
+                          "strongly they are approximate. Zone layers must be 1 or NA; at most 30",
+                          "zone layers (rule zones, plus the THLB with `useThlb`)")),
     defineParameter("skipUnsupportedConstraints", "logical", FALSE, NA, NA,
                     paste("With `useHarvestConstraints`, a rule of another type than noHarvest, minAge,",
                           "rotation or maxShareBelowAge stops the run; if TRUE such rules are dropped",
@@ -544,7 +547,8 @@ _sched_df = _pd.DataFrame(
     if (is.null(sim$harvestConstraints))
       stop("useHarvestConstraints is TRUE but harvestConstraints is not supplied")
     hc <- readHarvestConstraints(sim$harvestConstraints, template,
-                                 skipUnsupported = P(sim)$skipUnsupportedConstraints)
+                                 skipUnsupported = P(sim)$skipUnsupportedConstraints,
+                                 useThlb = isTRUE(P(sim)$useThlb))
   }
   operable <- if (isTRUE(P(sim)$useThlb)) readThlb(sim$thlb, template) else NULL
   rules <- hc$rules

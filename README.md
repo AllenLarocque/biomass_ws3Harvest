@@ -127,8 +127,14 @@ constraints:
   for a zone whose rows are enforced in that period and the one before, as long as the allocation spreads
   each period's cut evenly over its years.
 - With either parameter (as with `useStandInventory`) every planned cell counts as the mean true cell area
-  of the planned cells (`terra::cellSize(transform = TRUE)`), in the LP and in the spatial allocation, so
-  shares are on true areas.
+  of the planned cells (`terra::cellSize(transform = TRUE)`), in the LP and in the spatial allocation, so the
+  two agree. Zone shares are therefore in effect cell-count shares × the mean true cell area: per-cell
+  variation is ignored, and on grids whose cell areas vary strongly the shares are approximate.
+- ws3's spatial allocation cuts whole cells, so a year's cut in a zone whose share cap binds can exceed the
+  cap by up to one cell per zone per year.
+- Zone layers must hold only 1 and NA (other values stop the run, naming the layer). Zone names may not be
+  `none` or contain `+` or `|`; `notThlb` is reserved when `useThlb = TRUE`. At most 30 zone layers (the
+  rule zones, plus `notThlb` with `useThlb`), a limit of the zone-combination encoding.
 - A rule zone with no stand in the model, or whose minimum age is above the model's maximum age, is
   reported by message.
 
