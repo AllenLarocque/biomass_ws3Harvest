@@ -129,13 +129,16 @@ test_that("zoneStands() splits stands by zone combination, with new block IDs an
 
 ## ── module (needs ws3) ──────────────────────────────────────────────────────
 
-test_that("the new parameters are declared, FALSE by default, and thlb and harvestConstraints are inputs", {
+test_that("the new parameters are declared, FALSE by default, and describe thlb and harvestConstraints", {
   skip_if_not_installed("SpaDES.core")
   md <- SpaDES.core::moduleMetadata(module = "biomass_ws3Harvest", path = bwhModulePath())
   prm <- md$parameters
   for (p in c("useThlb", "useHarvestConstraints", "skipUnsupportedConstraints"))
     expect_identical(prm$default[[match(p, prm$paramName)]], FALSE, label = p)
-  expect_true(all(c("thlb", "harvestConstraints") %in% md$inputObjects$objectName))
+  expect_match(prm$paramDesc[[match("useThlb", prm$paramName)]], "`thlb`")
+  expect_match(prm$paramDesc[[match("useHarvestConstraints", prm$paramName)]], "`harvestConstraints`")
+  ## read but not declared, so the init order at the defaults is unchanged (test-initOrder.R)
+  expect_false(any(c("thlb", "harvestConstraints") %in% md$inputObjects$objectName))
 })
 
 test_that("defaults unchanged: thlb and harvestConstraints are ignored unless asked for", {

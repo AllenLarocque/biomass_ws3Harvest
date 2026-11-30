@@ -27,9 +27,22 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep` |
 | `ws3YieldCurves` | named list | `biomass_yieldTablesWS3` |
 | `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
-| `appliedDisturbances` | `data.table` | Optional; the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
-| `thlb` | `SpatRaster` | Optional; read only with `useThlb = TRUE`. 1 = in the timber harvesting land base |
-| `harvestConstraints` | `list` | Optional; read only with `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
+
+Also read, but not declared in the metadata (see below):
+
+| Object | Class | Read when |
+|---|---|---|
+| `standInventory` | `data.table` | `useStandInventory = TRUE` |
+| `thlb` | `SpatRaster` | `useThlb = TRUE`. 1 = in the timber harvesting land base |
+| `harvestConstraints` | `list` | `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
+| `appliedDisturbances` | `data.table` | `writeDisturbanceTable = TRUE`, if present: the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
+
+These four are left out of `inputObjects` on purpose. SpaDES runs the init of a module with an input
+that no module of the simulation creates during `simInit()`, ahead of the other modules' inits; this
+module's other inputs all come from modules in a dependency cycle with it, so one such input moved its
+init ahead of the LandR modules' inits even at the defaults, which changed the init order and the cache
+keys of the inits after it. A project that supplies these objects sets the module order itself
+(`simInit(loadOrder = )`).
 
 ### Output Objects
 

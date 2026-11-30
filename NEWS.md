@@ -1,5 +1,19 @@
 # biomass_ws3Harvest (development version)
 
+## Init order
+
+* `standInventory`, `thlb`, `harvestConstraints` and `appliedDisturbances` are no longer declared
+  in `inputObjects` (they are described in the parameters that read them). Declared, and created by
+  no module of a LandR simulation, they made SpaDES run this module's init during `simInit()`,
+  before the LandR modules' inits, so the init order at the defaults differed from earlier versions
+  (and the cached inits after it were not reused). The init order is again that of earlier versions.
+
+| Behaviour | Before | Now |
+|---|---|---|
+| Init order with LandR modules, at the defaults | this module's init during `simInit()`, before Biomass_borealDataPrep | as in earlier versions: after Biomass_core and biomass_yieldTablesWS3 |
+| Declared inputs | 11 | 7 (the earlier six plus `disturbanceTable`) |
+| What the module reads | unchanged | unchanged |
+
 ## New parameters (defaults keep the previous behaviour)
 
 * `useThlb` (FALSE): only cells where `thlb` is 1 are harvested; the others stay in the ws3 model
