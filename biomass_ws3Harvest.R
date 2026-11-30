@@ -88,9 +88,15 @@ defineModule(sim, list(
                           "(one more ws3 theme). Stand areas are true cell areas, as with",
                           "`useStandInventory`: every cell counts as the mean true cell area, so zone",
                           "shares are in effect cell-count shares; on grids whose cell areas vary",
-                          "strongly they are approximate. The spatial allocation cuts whole cells, so",
-                          "a year's cut can exceed a binding share cap by up to one cell per zone per",
-                          "year. Zone layers must be 1 or NA; at most 30",
+                          "strongly they are approximate. The spatial allocation cuts whole cells, one",
+                          "development type and age at a time, so a year's young area can exceed a",
+                          "binding share cap: typically by under one cell per zone per year, not a",
+                          "guaranteed bound (measure it with a zone-share check of the yearly cuts).",
+                          "Across plans, the module keeps the cells it cut (its own cut, or its planned",
+                          "rows) and the year: a cut cell with no stand at a later plan (no cohorts, or",
+                          "no inventory row) enters the model in its zones as a never-harvested stand",
+                          "aged the years since the cut, so it counts in the zone areas, the young",
+                          "areas and the over-the-limit check. Zone layers must be 1 or NA; at most 30",
                           "zone layers (rule zones, plus the THLB with `useThlb`).",
                           "`harvestConstraints` (read only then) is list(zones, rules): `zones` a",
                           "SpatRaster on the grid of pixelGroupMap, one named layer per zone (1 inside,",
@@ -259,6 +265,14 @@ del _fm, _ws3fm_init
       } else {
         sim$rstCurrentHarvest <- NULL   # no cut this year: do not leave last year's showing
       }
+      ## with harvest constraints, keep this module's cuts (its own, and its planned rows) for the
+      ## later plans' zone shares (R/cutHistory.R)
+      if (isTRUE(P(sim)$useHarvestConstraints)) {
+        cutNow <- integer()
+        if (isTRUE(P(sim)$applyHarvest)) cutNow <- clearcutCells(clearcutVals)
+        if (isTRUE(P(sim)$writeDisturbanceTable)) cutNow <- union(cutNow, planned$pixelIndex)
+        sim$.ws3CutHistory <- recordCuts(sim$.ws3CutHistory, cutNow, time(sim))
+      }
       sim <- scheduleEvent(sim, time(sim) + 1, "biomass_ws3Harvest", "harvest",
                            eventPriority = P(sim)$harvestPriority)
     }
@@ -306,6 +320,16 @@ del _fm, _ws3fm_init
     }
     stands    <- standsFromInventory(px, cd, sim$pixelGroupMap)
     standMap  <- standMapFromInventory(px, sim$pixelGroupMap)
+  }
+  ## with harvest constraints, cells this module cut that have no stand now count in their zones as
+  ## young, aging, never-harvested stands (R/cutHistory.R)
+  nCut <- 0L
+  if (isTRUE(P(sim)$useHarvestConstraints)) {
+    withCuts <- addCutStands(stands, standMap, sim$.ws3CutHistory, time(sim))
+    stands   <- withCuts$stands
+    standMap <- withCuts$standMap
+    sim$.ws3CutHistory <- withCuts$history
+    nCut     <- withCuts$nCells
   }
   zoneRules <- NULL
   if (useZones) {
@@ -357,16 +381,19 @@ def _ws3_ensure_dtype(fm, dtkey):
   ensure_dtype <- reticulate::py_eval("_ws3_ensure_dtype")
 
   # With zones, one development type per curve and zone combination of this plan's stands
-  dtKeys <- names(sim$ws3YieldCurves)
+  curves <- sim$ws3YieldCurves
+  if (nCut > 0L)   # the cut cells' development type: no volume
+    curves[[cutNotRegeneratedKey()]] <- cutNotRegeneratedCurve(reticulate::py_to_r(fm$max_age))
+  dtKeys <- names(curves)
   curveOf <- dtKeys
   if (useZones) {
     combos  <- unique(stands$zoneCombo)
     curveOf <- rep(dtKeys, each = length(combos))
-    dtKeys  <- paste(curveOf, rep(combos, times = length(names(sim$ws3YieldCurves))), sep = "|")
+    dtKeys  <- paste(curveOf, rep(combos, times = length(names(curves))), sep = "|")
   }
   for (k in seq_along(dtKeys)) {
     key        <- curveOf[k]
-    curve_data <- sim$ws3YieldCurves[[key]]
+    curve_data <- curves[[key]]
     dtkey      <- to_dtkey(dtKeys[k])   # Python tuple e.g. ('Pice_mar', 'med', 'ECO_1')
 
     # Create dtype and attach yield curve on first encounter only
@@ -395,9 +422,13 @@ def _ws3_ensure_dtype(fm, dtkey):
   # combination, and the young-area share rows, merged into add_problem() below. After every
   # development type exists and the inventory is loaded, before compile_actions().
   zoneCons <- NULL
-  if (useZones)
+  if (useZones) {
     zoneCons <- ws3AddConstraintRules(fm, zoneRules, minHarvestAge = P(sim)$ws3MinHarvestAge,
                                       acode = "clearcut", zoneTheme = 4L)
+    ## cut cells with no stand are never harvested (they have no cohorts)
+    if (isTRUE(P(sim)$useHarvestConstraints))
+      ws3SetInoperable(fm, cutNotRegeneratedCode, theme = 1L, acode = "clearcut")
+  }
 
   # Propagate actions/transitions to all dtypes, then reset simulation state
   # so initialize_areas() builds the period-0 area accounting from current inventory.

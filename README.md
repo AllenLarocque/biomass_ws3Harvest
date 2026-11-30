@@ -120,6 +120,25 @@ Each year with skips, a message gives their number by reason. The skips limit on
 To have another module apply the plan (e.g. `disturbanceApply_LandR`), set `writeDisturbanceTable = TRUE`,
 `applyHarvest = FALSE`, and `harvestPriority` below that module's apply priority.
 
+Fire and other disturbances are seen only through `appliedDisturbances` (or through the cell having no
+cohorts). A burn applied outside the disturbance table, e.g. by LandR's legacy burn-map path, leaves no
+row there: a burned cell that has cohorts again by its scheduled year is still planned. To skip such
+cells, the fire module must record its burns as applied rows of the disturbance table.
+
+### Preconditions for a project
+
+- **Live Python session.** The ws3 model lives in the Python session (`sim$.ws3fm`, a Python object), and
+  the plan, the yearly `harvest` event and the constraint helpers call into it. Do not cache this module's
+  `init` (or any event): an init restored from the cache returns a dead Python reference. Leave
+  `.useCache` unset or `FALSE` for this module.
+- **Event-time inputs after their producers.** `standInventory`, `thlb`, `harvestConstraints` and
+  `appliedDisturbances` are read at event time, not declared (see Input Objects), so SpaDES does not order
+  events by them. Set `planPriority` after the event that builds `standInventory` in the plan year (and
+  after the curve update), and `harvestPriority` after the other planners' planned rows and before the
+  module that applies `disturbanceTable`.
+- **Fire through the disturbance table.** For the planned-row skips to see a fire, the fire must be
+  recorded as applied rows (`appliedDisturbances`); see above.
+
 ### THLB and harvest constraints (`useThlb`, `useHarvestConstraints`)
 
 `harvestConstraints` is `list(zones, rules)`: `zones` a SpatRaster on the grid of `pixelGroupMap`, one named
@@ -150,8 +169,19 @@ constraints:
   of the planned cells (`terra::cellSize(transform = TRUE)`), in the LP and in the spatial allocation, so the
   two agree. Zone shares are therefore in effect cell-count shares × the mean true cell area: per-cell
   variation is ignored, and on grids whose cell areas vary strongly the shares are approximate.
-- ws3's spatial allocation cuts whole cells, so a year's cut in a zone whose share cap binds can exceed the
-  cap by up to one cell per zone per year.
+- Across plans (with `useHarvestConstraints`), the module keeps its own clearcut history: each cell it cut
+  (its own cut with `applyHarvest = TRUE`, its planned rows with `writeDisturbanceTable = TRUE`) and the year
+  of that cut. At each plan, a cut cell that has no stand now (no cohorts, or no inventory row with age and
+  leading species) enters the model as a stand of its own development type: first theme
+  `cutNotRegenerated`, site quality and ecoregion `none`, a zero-volume curve, no clearcut operability, aged
+  the years since its cut (one stand per cut year), split by zone combination like any other stand. It
+  therefore counts in its zones' areas, in each share row's young area while younger than `belowAge`, and
+  in the over-the-limit check above, so the share caps hold across plans when nothing regenerates. A cut
+  cell that has a stand again is planned from that stand and leaves the history.
+- ws3's spatial allocation cuts whole cells and allocates each development type and age separately, so
+  several strata in one zone can round up in the same year. A year's young area in a zone whose cap binds
+  can therefore exceed the cap: typically by under one cell per zone per year, but this is not a guaranteed
+  bound. Measure it with an independent zone-share check of the yearly cuts.
 - Zone layers must hold only 1 and NA (other values stop the run, naming the layer). Zone names may not be
   `none` or contain `+` or `|`; `notThlb` is reserved when `useThlb = TRUE`. At most 30 zone layers (the
   rule zones, plus `notThlb` with `useThlb`), a limit of the zone-combination encoding.
@@ -168,6 +198,7 @@ biomass_ws3Harvest/
     ├── harvestBridge.R      # applyClearcut(), applyHarvestYear()
     ├── plannedRows.R        # planned rows for disturbanceTable, and which planned cells to skip
     ├── constraintInputs.R   # reads thlb and harvestConstraints; splits stands by zone combination
+    ├── cutHistory.R         # this module's cut cells, kept across plans for the zone shares
     ├── ws3Constraints.R     # harvest-constraint rules inside the ws3 model
     └── actionDispatch.R     # extensible action registry (clearcut; partial cut slot ready)
 ```

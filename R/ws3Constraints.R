@@ -54,6 +54,16 @@ def _w3c_set_operability(fm, ti, combo, minage, open_periods, acode):
             dt.oper_expr.pop(acode, None)
     return len(exprs)
 
+def _w3c_set_inoperable(fm, ti, value, acode):
+    # no `acode` operability for the dtypes whose theme ti is `value`; returns their number
+    n = 0
+    for dtk, dt in fm.dtypes.items():
+        if dtk[ti] == value:
+            dt.operability.pop(acode, None)
+            dt.oper_expr.pop(acode, None)
+            n += 1
+    return n
+
 def _w3c_young(fm, path, ti, combos, below):
     # {period: area of the path's stratum if it is in the zone and younger than `below` after the action}
     out = {}
@@ -185,6 +195,22 @@ ws3ZonesOverLimit <- function(fm, rules, period, zoneAreas = NULL, zoneTheme = N
     young > limit * (1 + 1e-9) + 1e-9
   }, logical(1))
   unique(share$zoneLayer[over])
+}
+
+#' Take an action's operability away from some development types
+#'
+#' Call after `ws3AddConstraintRules()` (which sets the operability of every development type from
+#' its zone combination) and before `compile_actions()`.
+#'
+#' @param fm ws3 ForestModel.
+#' @param value theme value: the development types whose theme `theme` is `value` lose `acode`.
+#' @param theme theme number (default 1).
+#' @param acode the action.
+#' @return the number of development types changed, invisibly.
+ws3SetInoperable <- function(fm, value, theme = 1L, acode = "clearcut") {
+  main <- .ws3ConstraintsPy()
+  ti <- .ws3ZoneThemeIndex(fm, theme)
+  invisible(reticulate::py_to_r(main$`_w3c_set_inoperable`(fm, ti, as.character(value), acode)))
 }
 
 #' Add harvest-constraint rules to a ws3 model
