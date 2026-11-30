@@ -127,6 +127,45 @@ test_that("zoneStands() splits stands by zone combination, with new block IDs an
   expect_identical(out0$stands$pixelGroup, 1:4)
 })
 
+test_that("recordCuts() keeps each cell's last cut year", {
+  h <- recordCuts(NULL, c(5, 3, 5), 2011)
+  expect_identical(h, data.table(pixelIndex = c(3L, 5L), year = c(2011L, 2011L)))
+  h <- recordCuts(h, integer(), 2012)
+  expect_identical(h$pixelIndex, c(3L, 5L))
+  h <- recordCuts(h, c(5, 7), 2013)
+  expect_identical(h, data.table(pixelIndex = c(3L, 5L, 7L), year = c(2011L, 2013L, 2013L)))
+})
+
+test_that("addCutStands() adds the cut cells with no stand, one stand per cut year, aged since the cut", {
+  L <- toyLandscape()
+  stands <- data.table::copy(L$cohortData)[, site_quality := "high"]
+  pgm <- L$pixelGroupMap
+  pgm[c(1:4, 26:27)] <- 0                     # cut, no cohorts
+  hist <- recordCuts(recordCuts(recordCuts(NULL, 1:2, 2011), c(3, 26, 27), 2014), 60, 2015)
+  hist <- recordCuts(hist, 4, 2021)           # a cut in the plan year is not counted yet
+  out <- addCutStands(stands, pgm, hist, 2021)
+  expect_identical(out$nCells, 5L)
+  new <- out$stands[speciesCode == cutNotRegeneratedCode]
+  expect_identical(new$pixelGroup, c(5L, 6L))   # above every stand ID
+  expect_identical(new$age, c(7L, 10L))
+  expect_identical(unique(new$site_quality), "none")
+  expect_identical(unique(as.character(new$ecoregionGroup)), "none")
+  m <- terra::values(out$standMap, mat = FALSE)
+  expect_identical(m[c(1:3, 26:27)], c(6L, 6L, 5L, 5L, 5L))
+  expect_identical(m[-c(1:3, 26:27)], terra::values(pgm, mat = FALSE)[-c(1:3, 26:27)])
+  expect_identical(m[4], 0L)
+  ## cell 60 has its stand again: it leaves the history; cell 4 (cut in 2021) stays
+  expect_identical(out$history$pixelIndex, c(1L, 2L, 3L, 4L, 26L, 27L))
+  ## the stands keep the cohort columns' types, and zoneStands() takes them as stands
+  expect_identical(class(out$stands$age), class(stands$age))
+  z <- zoneStands(out$stands, out$standMap, data.frame(A = seq_len(100) == 1))
+  expect_identical(sum(z$stands$speciesCode == cutNotRegeneratedCode), 3L)   # 2011 cut split by zone A
+  ## nothing to add
+  expect_identical(addCutStands(stands, pgm, NULL, 2021)$nCells, 0L)
+  expect_identical(addCutStands(stands, L$pixelGroupMap, recordCuts(NULL, 1, 2011), 2021)$history$pixelIndex,
+                   integer())
+})
+
 ## ── module (needs ws3) ──────────────────────────────────────────────────────
 
 test_that("the new parameters are declared, FALSE by default, and describe thlb and harvestConstraints", {
@@ -242,14 +281,15 @@ test_that("rotation acts as a minimum operable age", {
   expect_identical(rot$cuts, minA$cuts)
 })
 
-## young share of `zone` in each year 2011-2020, on true cell areas: the zone's cells cut so far
-## plus its initially young cells still young, over the zone's area in the model
-yearlyYoungShare <- function(run, zone, below, ages, template) {
+## young share of `zone` in each of `years`, on true cell areas: the zone's cells cut less than
+## `below` years before (none regenerates in the toy run), plus its initially young cells still
+## young and never cut, over the zone's area (every zone cell, cut or not)
+yearlyYoungShare <- function(run, zone, below, ages, template, years = 2011:2020) {
   area <- terra::values(terra::cellSize(template, unit = "ha", transform = TRUE), mat = FALSE)
-  vapply(2011:2020, function(y) {
-    cut <- cutCells(run, 2011:y)
-    young <- zone[ages[zone] + (y - 2011) < below & !zone %in% cut]
-    sum(area[c(intersect(cut, zone), young)]) / sum(area[zone])
+  vapply(years, function(y) {
+    cutYoung <- cutCells(run, max(2011, y - below + 1):y)
+    young <- zone[ages[zone] + (y - 2011) < below & !zone %in% cutCells(run, 2011:y)]
+    sum(area[c(intersect(cutYoung, zone), young)]) / sum(area[zone])
   }, numeric(1))
 }
 
@@ -285,6 +325,66 @@ test_that("a zone over its share limit at the start of a period gets no harvest 
                 objects = c(L, list(harvestConstraints = hc)))
   expect_false(any(cutCells(run) %in% zone))
   expect_gt(length(cutCells(run)), 0)            # harvest goes on elsewhere
+  expect_true(any(grepl("zone z is over its young-area limit with no harvest in period\\(s\\) 1", run$messages)))
+})
+
+test_that("cut cells with no cohorts stay in a zone's share at the next plan: young, aging, never cut", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  zone <- 51:100
+  age <- L$cohortData$age[terra::values(L$pixelGroupMap, mat = FALSE)]
+  hc <- toyConstraints(list(z = zone), list(zoneLayer = "z", type = "maxShareBelowAge",
+                                            maxShare = 0.2, belowAge = 20))
+  ## two plans (2011, 2021); nothing regenerates, so the first plan's cuts are young until 2030
+  run <- toyRun(list(useHarvestConstraints = TRUE), end = 2030, objects = list(harvestConstraints = hc))
+  expect_gt(sum(cutCells(run, 2011:2020) %in% zone), 0)
+  share <- yearlyYoungShare(run, zone, 20, age, L$pixelGroupMap, years = 2011:2030)
+  expect_true(all(share <= 0.2 + 1e-6), info = paste(round(share, 4), collapse = " "))
+  ## the second plan's model holds every zone cell, cut ones included
+  cellArea <- mean(terra::values(terra::cellSize(L$pixelGroupMap, unit = "ha", transform = TRUE), mat = FALSE))
+  expect_equal(ws3ZoneAreas(run$sim$.ws3fm, "z", zoneTheme = 4L), c(z = 50 * cellArea), tolerance = 1e-9)
+  ## the cut cells' development types have no harvest operability, and no cell is cut twice
+  oper <- reticulate::py_eval(paste("lambda fm: [('clearcut' in dt.oper_expr) for k, dt in fm.dtypes.items()",
+                                    "if k[0] == 'cutNotRegenerated']"))(run$sim$.ws3fm)
+  expect_gt(length(oper), 0)
+  expect_false(any(unlist(oper)))
+  allCuts <- unlist(run$cuts, use.names = FALSE)
+  expect_identical(anyDuplicated(allCuts), 0L)
+})
+
+test_that("the cut history holds the planned rows' cells when another module applies them", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  hc <- toyConstraints(list(z = 51:100), list(zoneLayer = "z", type = "minAge", minAge = 40))
+  run <- toyRun(list(useHarvestConstraints = TRUE, applyHarvest = FALSE, writeDisturbanceTable = TRUE),
+                end = 2014, objects = list(harvestConstraints = hc))
+  dt <- run$sim$disturbanceTable
+  expect_gt(nrow(dt), 0)
+  hist <- run$sim$.ws3CutHistory
+  expect_identical(hist$pixelIndex, sort(dt$pixelIndex))
+  expect_identical(hist$year, dt$year[match(hist$pixelIndex, dt$pixelIndex)])
+  ## without harvest constraints no history is kept
+  run0 <- toyRun(list(applyHarvest = FALSE, writeDisturbanceTable = TRUE), end = 2012)
+  expect_null(run0$sim$.ws3CutHistory)
+})
+
+test_that("a zone over its share limit at a later plan because of earlier cuts gets no harvest", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  zone <- 26:100
+  ## first plan: a rule that changes nothing (the global minimum age); it cuts 28 cells of the zone
+  first <- toyConstraints(list(z = zone), list(zoneLayer = "z", type = "minAge", minAge = 40))
+  share <- toyConstraints(list(z = zone), list(zoneLayer = "z", type = "maxShareBelowAge",
+                                               maxShare = 0.2, belowAge = 20))
+  run <- toyRun(list(useHarvestConstraints = TRUE), end = 2030, objects = list(harvestConstraints = first),
+                pauseAt = 2020, between = function(sim) {
+                  sim$harvestConstraints <- share
+                  sim
+                })
+  expect_gt(sum(cutCells(run, 2011:2020) %in% zone), 0.2 * length(zone))   # over the limit by 2021
+  expect_false(any(cutCells(run, 2021:2030) %in% zone))
+  expect_gt(length(cutCells(run, 2021:2030)), 0)                          # harvest goes on elsewhere
   expect_true(any(grepl("zone z is over its young-area limit with no harvest in period\\(s\\) 1", run$messages)))
 })
 

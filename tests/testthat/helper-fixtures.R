@@ -21,6 +21,7 @@ source("../../R/spatialBridge.R")
 source("../../R/plannedRows.R")
 source("../../R/standsFromInventory.R")
 source("../../R/constraintInputs.R")
+source("../../R/cutHistory.R")
 
 # TESTTHAT_WD — absolute path to the project root (4 levels up from tests/testthat/).
 if (nchar(Sys.getenv("TESTTHAT_WD")) == 0L)

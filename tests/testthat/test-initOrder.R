@@ -78,10 +78,13 @@ test_that("with spades.allowInitDuringSimInit (as WS3_LandR): the init is not ru
 
 test_that("diagnostic: no declared input of this module is left unresolved in that fixture", {
   skip_if_not_installed("SpaDES.core")
+  ## .depsPruneEdges is internal to SpaDES.core: skip this diagnostic if it is gone or renamed
+  pruneEdges <- tryCatch(utils::getFromNamespace(".depsPruneEdges", "SpaDES.core"), error = function(e) NULL)
+  skip_if(!is.function(pruneEdges), "SpaDES.core has no internal .depsPruneEdges")
   withr::local_options(spades.useRequire = FALSE, spades.dotInputObjects = FALSE)
   sim <- landrLikeSimInit(landrLikeModulePath())
   ## the edge list SpaDES.core's resolveDepsRunInitIfPoss() uses
-  el <- SpaDES.core:::.depsPruneEdges(SpaDES.core::depsEdgeList(sim, FALSE))
+  el <- pruneEdges(SpaDES.core::depsEdgeList(sim, FALSE))
   expect_identical(el[el$from == "_INPUT_" & el$to == "biomass_ws3Harvest", ]$objName, character(0))
 })
 
