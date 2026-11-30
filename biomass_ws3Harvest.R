@@ -110,12 +110,16 @@ defineModule(sim, list(
                           "and before the module that applies `disturbanceTable` when",
                           "`writeDisturbanceTable` is TRUE"))
   ),
-  ## standInventory, thlb, harvestConstraints and appliedDisturbances are read too (only with
-  ## useStandInventory, useThlb, useHarvestConstraints and writeDisturbanceTable; described in those
-  ## parameters) but deliberately not declared here: an input no module in the simulation creates
-  ## makes SpaDES run this module's init during simInit, before the LandR modules' inits, which
-  ## changes the init order (and so the cache keys of the inits after it) of runs at the defaults.
-  ## Projects that supply them order the modules themselves (e.g. simInit(loadOrder = )).
+  ## standInventory, thlb, harvestConstraints and appliedDisturbances are read too, at event time
+  ## (only with useStandInventory, useThlb, useHarvestConstraints and writeDisturbanceTable; described
+  ## in those parameters), but are deliberately not declared here. This works around SpaDES.core's
+  ## run-early rule: a module with declared inputs no module creates and no producer edge left after
+  ## dependency cycles are pruned runs its init during simInit (with spades.allowInitDuringSimInit)
+  ## and is placed earlier in the load order. Declared, they moved this module's init ahead of the LandR
+  ## modules' inits at the defaults. They are to be declared again once SpaDES.core no longer does
+  ## this. With spades.moduleCodeChecks = TRUE, SpaDES reports them as used but not declared: intended.
+  ## A project that supplies them needs its events timed after their producers' events
+  ## (planPriority, harvestPriority); init order does not matter for them, as the init reads none.
   inputObjects = bindrows(
     expectsInput("cohortData",       "data.table", "LandR cohort data",          "Biomass_core"),
     expectsInput("pixelGroupMap",    "SpatRaster", "Pixel group raster",         "Biomass_core"),

@@ -3,14 +3,22 @@
 ## Init order
 
 * `standInventory`, `thlb`, `harvestConstraints` and `appliedDisturbances` are no longer declared
-  in `inputObjects` (they are described in the parameters that read them). Declared, and created by
-  no module of a LandR simulation, they made SpaDES run this module's init during `simInit()`,
-  before the LandR modules' inits, so the init order at the defaults differed from earlier versions
-  (and the cached inits after it were not reused). The init order is again that of earlier versions.
+  in `inputObjects` (they are described in the parameters that read them). This works around
+  SpaDES.core's run-early rule: a module with declared inputs no module creates and no producer edge
+  left after dependency cycles are pruned runs its init during `simInit()` (with
+  `spades.allowInitDuringSimInit`) and is placed earlier in the load order. Declared, and created by
+  no module of a LandR simulation, they moved this module's init ahead of the LandR modules' inits,
+  so the init order at the defaults differed from earlier versions (and the cached inits after it
+  were not reused). The init sequence is again that of earlier versions. They will be declared again
+  once SpaDES.core no longer does this.
+* With `spades.moduleCodeChecks = TRUE` the four are reported as used but not declared; intended.
+* A project that supplies them must time this module's events after their producers' events
+  (`planPriority`, `harvestPriority`); the init reads none of them, so init order does not matter.
 
 | Behaviour | Before | Now |
 |---|---|---|
-| Init order with LandR modules, at the defaults | this module's init during `simInit()`, before Biomass_borealDataPrep | as in earlier versions: after Biomass_core and biomass_yieldTablesWS3 |
+| Init order with LandR modules, SpaDES defaults | this module before biomass_yieldTablesWS3 | as in earlier versions: after it |
+| Init order with LandR modules, `spades.allowInitDuringSimInit = TRUE` | this module's init during `simInit()`, before Biomass_borealDataPrep | as in earlier versions: after Biomass_core and biomass_yieldTablesWS3 |
 | Declared inputs | 11 | 7 (the earlier six plus `disturbanceTable`) |
 | What the module reads | unchanged | unchanged |
 
