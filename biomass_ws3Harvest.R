@@ -35,7 +35,9 @@ defineModule(sim, list(
                           "`appliedDisturbances` rows hit it since the plan year, or another source has",
                           "planned a whole-cell row for it this year in `disturbanceTable`. The number",
                           "skipped is reported by message(). FALSE writes nothing and creates no",
-                          "`disturbanceTable`.")),
+                          "`disturbanceTable`. `appliedDisturbances` (optional, e.g. from",
+                          "disturbanceApply_LandR; read only then) holds the latest year's applied",
+                          "disturbance rows.")),
     defineParameter("applyHarvest", "logical", TRUE, NA, NA,
                     paste("If TRUE, the `harvest` event clears the year's clearcut cells itself",
                           "(pixelGroup 0, cohorts of emptied pixel groups dropped). FALSE leaves",
@@ -61,13 +63,17 @@ defineModule(sim, list(
                           "pixel group) stops the run. standIDs may be any integers (positive ones are ws3's block IDs; if any is <= 0, all get block IDs 1..n).",
                           "Areas: every planned cell counts as the mean true cell area of the planned",
                           "cells (terra::cellSize(transform = TRUE)), in the LP and in the spatial",
-                          "allocation alike; FALSE keeps ws3's (x resolution)^2 per cell")),
+                          "allocation alike; FALSE keeps ws3's (x resolution)^2 per cell.",
+                          "`standInventory` (a data.table, read only then): one row per forested pixel",
+                          "for one year: pixelIndex, standID, year, age, leadingSpecies (other columns,",
+                          "e.g. stratum, curveID and volume, are not used)")),
     defineParameter("useThlb", "logical", FALSE, NA, NA,
                     paste("If TRUE, `ws3Plan` reads `thlb`: only cells where it is 1 can be harvested",
                           "(NA, 0 and fractions below 1 are outside the timber harvesting land base).",
                           "Stands outside it stay in the ws3 model, never harvested, and count in",
                           "their zones' areas for `maxShareBelowAge` rules. Stand areas are true cell",
-                          "areas, as with `useStandInventory`")),
+                          "areas, as with `useStandInventory`. `thlb` (a SpatRaster, read only then) is on the",
+                          "grid of pixelGroupMap: 1 inside (operable), NA outside")),
     defineParameter("useHarvestConstraints", "logical", FALSE, NA, NA,
                     paste("If TRUE, `ws3Plan` applies the rules of `harvestConstraints` in the ws3 model:",
                           "`noHarvest` (no harvest in the zone), `minAge` and `rotation` (minimum",
@@ -85,7 +91,12 @@ defineModule(sim, list(
                           "strongly they are approximate. The spatial allocation cuts whole cells, so",
                           "a year's cut can exceed a binding share cap by up to one cell per zone per",
                           "year. Zone layers must be 1 or NA; at most 30",
-                          "zone layers (rule zones, plus the THLB with `useThlb`)")),
+                          "zone layers (rule zones, plus the THLB with `useThlb`).",
+                          "`harvestConstraints` (read only then) is list(zones, rules): `zones` a",
+                          "SpatRaster on the grid of pixelGroupMap, one named layer per zone (1 inside,",
+                          "NA outside; NULL with no rules), `rules` a data.table, one row per rule",
+                          "(ruleID, zoneLayer, type, minAge, maxShare, belowAge, rotationAge; other",
+                          "columns such as category and source are not used). Read by column name")),
     defineParameter("skipUnsupportedConstraints", "logical", FALSE, NA, NA,
                     paste("With `useHarvestConstraints`, a rule of another type than noHarvest, minAge,",
                           "rotation or maxShareBelowAge stops the run; if TRUE such rules are dropped",
@@ -99,6 +110,16 @@ defineModule(sim, list(
                           "and before the module that applies `disturbanceTable` when",
                           "`writeDisturbanceTable` is TRUE"))
   ),
+  ## standInventory, thlb, harvestConstraints and appliedDisturbances are read too, at event time
+  ## (only with useStandInventory, useThlb, useHarvestConstraints and writeDisturbanceTable; described
+  ## in those parameters), but are deliberately not declared here. This works around SpaDES.core's
+  ## run-early rule: a module with declared inputs no module creates and no producer edge left after
+  ## dependency cycles are pruned runs its init during simInit (with spades.allowInitDuringSimInit)
+  ## and is placed earlier in the load order. Declared, they moved this module's init ahead of the LandR
+  ## modules' inits at the defaults. They are to be declared again once SpaDES.core no longer does
+  ## this. With spades.moduleCodeChecks = TRUE, SpaDES reports them as used but not declared: intended.
+  ## A project that supplies them needs its events timed after their producers' events
+  ## (planPriority, harvestPriority); init order does not matter for them, as the init reads none.
   inputObjects = bindrows(
     expectsInput("cohortData",       "data.table", "LandR cohort data",          "Biomass_core"),
     expectsInput("pixelGroupMap",    "SpatRaster", "Pixel group raster",         "Biomass_core"),
@@ -106,26 +127,9 @@ defineModule(sim, list(
     expectsInput("species",          "data.table", "Species parameters",         "Biomass_borealDataPrep"),
     expectsInput("speciesEcoregion", "data.table", "Species x ecoregion params", "Biomass_borealDataPrep"),
     expectsInput("ws3YieldCurves",   "list",       "Yield curves per dev type",  "biomass_yieldTablesWS3"),
-    expectsInput("standInventory",   "data.table",
-                 paste("Optional; read only when `useStandInventory` is TRUE. One row per forested",
-                       "pixel for one year: pixelIndex, standID, year, age, leadingSpecies (other",
-                       "columns, e.g. stratum, curveID and volume, are not used)"), NA),
-    expectsInput("thlb",             "SpatRaster",
-                 paste("Optional; read only when `useThlb` is TRUE. Timber harvesting land base, on",
-                       "the grid of pixelGroupMap: 1 inside (operable), NA outside"), NA),
-    expectsInput("harvestConstraints", "list",
-                 paste("Optional; read only when `useHarvestConstraints` is TRUE. list(zones, rules):",
-                       "`zones` a SpatRaster on the grid of pixelGroupMap, one named layer per zone",
-                       "(1 inside, NA outside; NULL with no rules), `rules` a data.table, one row per",
-                       "rule (ruleID, zoneLayer, type, minAge, maxShare, belowAge, rotationAge; other",
-                       "columns such as category and source are not used). Read by column name"), NA),
     expectsInput("disturbanceTable", "data.table",
                  paste("Optional. Table of disturbance rows shared between modules. Planned rows are",
-                       "appended to it when `writeDisturbanceTable` is TRUE; created if absent"), NA),
-    expectsInput("appliedDisturbances", "data.table",
-                 paste("Optional (e.g. from disturbanceApply_LandR). The latest year's applied",
-                       "disturbance rows; with `writeDisturbanceTable` TRUE, cells another source hit",
-                       "since the plan get no planned row"), NA)
+                       "appended to it when `writeDisturbanceTable` is TRUE; created if absent"), NA)
   ),
   outputObjects = bindrows(
     createsOutput("rstCurrentHarvest",  "SpatRaster", paste("The year's planned clearcut raster (1 where ws3 allocated",

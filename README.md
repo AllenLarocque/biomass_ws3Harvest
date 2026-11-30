@@ -27,9 +27,29 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep` |
 | `ws3YieldCurves` | named list | `biomass_yieldTablesWS3` |
 | `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
-| `appliedDisturbances` | `data.table` | Optional; the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
-| `thlb` | `SpatRaster` | Optional; read only with `useThlb = TRUE`. 1 = in the timber harvesting land base |
-| `harvestConstraints` | `list` | Optional; read only with `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
+
+Also read, but not declared in the metadata (see below):
+
+| Object | Class | Read when |
+|---|---|---|
+| `standInventory` | `data.table` | `useStandInventory = TRUE` |
+| `thlb` | `SpatRaster` | `useThlb = TRUE`. 1 = in the timber harvesting land base |
+| `harvestConstraints` | `list` | `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
+| `appliedDisturbances` | `data.table` | `writeDisturbanceTable = TRUE`, if present: the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
+
+These four are left out of `inputObjects` on purpose, as a workaround for SpaDES.core's run-early rule:
+a module that has declared inputs no module of the simulation creates, and no producer edge left once
+dependency cycles are pruned, runs its init during `simInit()` (with `spades.allowInitDuringSimInit`)
+and is placed earlier in the load order. All this module's other inputs come from modules in a
+dependency cycle with it, so declaring these four moved its init ahead of the LandR modules' inits even
+at the defaults, which changed the init order and the cache keys of the inits after it. They will be
+declared again once SpaDES.core no longer does this.
+
+- With `spades.moduleCodeChecks = TRUE`, SpaDES reports the four as used but not declared. That is
+  intended.
+- A project that supplies them must time this module's events after the events that produce them
+  (`planPriority`, `harvestPriority`). The init order does not matter for them: the init reads none of
+  them.
 
 ### Output Objects
 
