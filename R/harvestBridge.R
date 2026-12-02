@@ -11,6 +11,44 @@ def _ws3_cflw(name, horizon, epsilon):
   reticulate::py_eval("_ws3_cflw", convert = FALSE)(name, as.integer(horizon), epsilon)
 }
 
+# checkAreaTarget(): stops unless `target` is NA or one positive finite number (ha per year) and
+# `tolerance` one number in [0, 1).
+checkAreaTarget <- function(target, tolerance) {
+  if (length(target) != 1L || (!is.na(target) && !(is.numeric(target) && is.finite(target) && target > 0)))
+    stop("harvestAreaTarget must be NA or one positive number (ha per year)")
+  if (length(tolerance) != 1L || !is.numeric(tolerance) || !is.finite(tolerance) ||
+      tolerance < 0 || tolerance >= 1)
+    stop("harvestAreaTolerance must be one number in [0, 1)")
+  invisible(TRUE)
+}
+
+# ws3AreaTargetRows(): the harvested-area rows of ForestModel.add_problem(), one general
+# constraint per period 1..horizon: the area harvested in the period between
+# periodArea * (1 - tolerance) and periodArea * (1 + tolerance) (equal to periodArea when tolerance
+# is 0). Returns list(coeffFuncs, cgenData), Python dicts kept unconverted (so the integer period
+# keys stay integers) to merge into add_problem()'s coeff_funcs and cgen_data. The coefficient of a
+# path is the area of its stand in each period where the path harvests.
+ws3AreaTargetRows <- function(name, horizon, periodArea, tolerance = 0) {
+  reticulate::py_run_string("
+def _ws3_harvest_area(fm, path):
+    out = {}
+    for n in path:
+        d = n.data()
+        if fm.is_harvest(d['acode']):
+            out[d['period']] = out.get(d['period'], 0.) + d['area']
+    return out
+
+def _ws3_area_rows(name, horizon, area, tol):
+    periods = range(1, int(horizon) + 1)
+    cgen = {name: {'lb': {t: float(area) * (1. - tol) for t in periods},
+                   'ub': {t: float(area) * (1. + tol) for t in periods}}}
+    return ({name: _ws3_harvest_area}, cgen)
+")
+  rows <- reticulate::py_eval("_ws3_area_rows", convert = FALSE)(name, as.integer(horizon),
+                                                                 as.numeric(periodArea), as.numeric(tolerance))
+  list(coeffFuncs = reticulate::py_get_item(rows, 0L), cgenData = reticulate::py_get_item(rows, 1L))
+}
+
 # applyWs3Solution(): make a solved ws3 problem the model's schedule. add_problem() resets the
 # model for each stand type it enumerates, so after solve() applied_actions holds only the last
 # one built; the solution has to be compiled and applied before anything reads it.

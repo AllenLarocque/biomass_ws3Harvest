@@ -21,6 +21,20 @@ defineModule(sim, list(
                     "Minimum stand age eligible for harvest"),
     defineParameter("ws3Solver",        "character", "highs", NA, NA,
                     "WS3 solver backend: highs, gurobi, or pulp"),
+    defineParameter("harvestAreaTarget", "numeric", NA_real_, 0, NA,
+                    paste("Harvested area per year, in ha. NA (default): the plan maximises harvested",
+                          "volume with the volume of every period within 5 % of the first period's",
+                          "(even flow). A number: the harvested area of every period of the plan is",
+                          "this target times `ws3PeriodLength` (between (1 - `harvestAreaTolerance`) and",
+                          "(1 + `harvestAreaTolerance`) times it), volume is still maximised within",
+                          "that, and there is no even-flow constraint (the area target sets the flow).",
+                          "Areas are those of ws3's model: (x resolution)^2 per cell, or the mean true",
+                          "cell area with `useStandInventory`, `useThlb` or `useHarvestConstraints`.",
+                          "A plan that cannot meet it is infeasible: no harvest that period (with a",
+                          "warning), as for any solve that is not optimal")),
+    defineParameter("harvestAreaTolerance", "numeric", 0, 0, 1,
+                    paste("With `harvestAreaTarget`: the relative band around each period's target",
+                          "area (0, the default: equality). Not used otherwise")),
     defineParameter("ws3PeriodLength",  "integer", 10L,   1L, 100L,
                     paste("Years per WS3 planning period, and between WS3 solves.",
                           "A `.globals` value of the same name sets it, as for any parameter;",
@@ -182,6 +196,7 @@ doEvent.biomass_ws3Harvest <- function(sim, eventTime, eventType) {
       .ws3CheckAvailable()   # every run plans with ws3: fail now, not at the first plan
       if (isTRUE(P(sim)$writeDisturbanceTable) && length(P(sim)$harvestPrescription) != 1L)
         stop("harvestPrescription must be a single string (or NA_character_)")
+      checkAreaTarget(P(sim)$harvestAreaTarget, P(sim)$harvestAreaTolerance)
       prio <- c(P(sim)$planPriority, P(sim)$harvestPriority)
       if (length(P(sim)$planPriority) != 1L || length(P(sim)$harvestPriority) != 1L ||
           !is.numeric(prio) || !all(is.finite(prio)) || prio[1] >= prio[2])
@@ -519,16 +534,26 @@ def _lndr_cflw(fm, path, expr='vol', mask=None):
   z_fn    <- reticulate::py_eval("_partial(_lndr_z,    expr='vol')")
   cflw_fn <- reticulate::py_eval("_partial(_lndr_cflw, expr='vol')")
 
-  # Even-flow constraint: allow up to 5% deviation from the period-1 harvest.
-  cflw_e_py <- ws3FlowConstraints("cflw_vol", P(sim)$ws3Horizon, 0.05)
+  # By default, even flow: every period's volume within 5% of the period-1 harvest. With
+  # harvestAreaTarget, instead every period's harvested area at the target (R/harvestBridge.R).
   acodes_py <- reticulate::r_to_py(list("null", "clearcut"))
   ws3opt    <- reticulate::import("ws3.opt")
-
-  coeff_py <- reticulate::r_to_py(list(z = z_fn, cflw_vol = cflw_fn))
-  cgen_py  <- NULL
+  areaRows  <- NULL
+  if (is.na(P(sim)$harvestAreaTarget)) {
+    cflw_e_py <- ws3FlowConstraints("cflw_vol", P(sim)$ws3Horizon, 0.05)
+    coeff_py  <- reticulate::r_to_py(list(z = z_fn, cflw_vol = cflw_fn))
+  } else {
+    cflw_e_py <- NULL
+    coeff_py  <- reticulate::r_to_py(list(z = z_fn))
+    areaRows  <- ws3AreaTargetRows("harvestArea", P(sim)$ws3Horizon,
+                                   P(sim)$harvestAreaTarget * P(sim)$ws3PeriodLength,
+                                   P(sim)$harvestAreaTolerance)
+    coeff_py$update(areaRows$coeffFuncs)
+  }
+  cgen_py  <- if (is.null(areaRows)) NULL else areaRows$cgenData
   if (!is.null(zoneCons)) {
     coeff_py$update(zoneCons$coeffFuncs)
-    cgen_py <- zoneCons$cgenData
+    if (is.null(cgen_py)) cgen_py <- zoneCons$cgenData else cgen_py$update(zoneCons$cgenData)
   }
 
   ws3LogPath <- file.path(outputPath(sim), "ws3_python_error.log")
