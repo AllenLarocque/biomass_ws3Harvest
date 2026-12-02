@@ -116,16 +116,6 @@ defineModule(sim, list(
                           "and before the module that applies `disturbanceTable` when",
                           "`writeDisturbanceTable` is TRUE"))
   ),
-  ## standInventory, thlb, harvestConstraints and appliedDisturbances are read too, at event time
-  ## (only with useStandInventory, useThlb, useHarvestConstraints and writeDisturbanceTable; described
-  ## in those parameters), but are deliberately not declared here. This works around SpaDES.core's
-  ## run-early rule: a module with declared inputs no module creates and no producer edge left after
-  ## dependency cycles are pruned runs its init during simInit (with spades.allowInitDuringSimInit)
-  ## and is placed earlier in the load order. Declared, they moved this module's init ahead of the LandR
-  ## modules' inits at the defaults. They are to be declared again once SpaDES.core no longer does
-  ## this. With spades.moduleCodeChecks = TRUE, SpaDES reports them as used but not declared: intended.
-  ## A project that supplies them needs its events timed after their producers' events
-  ## (planPriority, harvestPriority); init order does not matter for them, as the init reads none.
   inputObjects = bindrows(
     expectsInput("cohortData",       "data.table", "LandR cohort data",          "Biomass_core"),
     expectsInput("pixelGroupMap",    "SpatRaster", "Pixel group raster",         "Biomass_core"),
@@ -133,9 +123,29 @@ defineModule(sim, list(
     expectsInput("species",          "data.table", "Species parameters",         "Biomass_borealDataPrep"),
     expectsInput("speciesEcoregion", "data.table", "Species x ecoregion params", "Biomass_borealDataPrep"),
     expectsInput("ws3YieldCurves",   "list",       "Yield curves per dev type",  "biomass_yieldTablesWS3"),
+    ## The four optional inputs below are read at event time only, so no module needs to create them
+    ## before this module's init: the init only checks parameters and schedules events. When no module
+    ## creates them, SpaDES may run this init early (with spades.allowInitDuringSimInit); that is harmless.
+    expectsInput("standInventory",   "data.table",
+                 paste("Optional; used only when `useStandInventory` is TRUE. One row per forested",
+                       "pixel for one year: pixelIndex, standID, year, age, leadingSpecies (other",
+                       "columns, e.g. stratum, curveID and volume, are not used)"), NA),
+    expectsInput("thlb",             "SpatRaster",
+                 paste("Optional; used only when `useThlb` is TRUE. Timber harvesting land base, on",
+                       "the grid of pixelGroupMap: 1 inside (operable), NA outside"), NA),
+    expectsInput("harvestConstraints", "list",
+                 paste("Optional; used only when `useHarvestConstraints` is TRUE. list(zones, rules):",
+                       "`zones` a SpatRaster on the grid of pixelGroupMap, one named layer per zone",
+                       "(1 inside, NA outside; NULL with no rules), `rules` a data.table, one row per",
+                       "rule (ruleID, zoneLayer, type, minAge, maxShare, belowAge, rotationAge; other",
+                       "columns such as category and source are not used). Read by column name"), NA),
     expectsInput("disturbanceTable", "data.table",
                  paste("Optional. Table of disturbance rows shared between modules. Planned rows are",
-                       "appended to it when `writeDisturbanceTable` is TRUE; created if absent"), NA)
+                       "appended to it when `writeDisturbanceTable` is TRUE; created if absent"), NA),
+    expectsInput("appliedDisturbances", "data.table",
+                 paste("Optional (e.g. from disturbanceApply_LandR); used only when",
+                       "`writeDisturbanceTable` is TRUE. The latest year's applied disturbance rows;",
+                       "cells another source hit since the plan get no planned row"), NA)
   ),
   outputObjects = bindrows(
     createsOutput("rstCurrentHarvest",  "SpatRaster", paste("The year's planned clearcut raster (1 where ws3 allocated",
@@ -155,58 +165,10 @@ defineModule(sim, list(
 doEvent.biomass_ws3Harvest <- function(sim, eventTime, eventType) {
   switch(eventType,
     init = {
-      # source helper files (harvestBridge before actionDispatch — applyClearcut needed in registry)
-      lapply(c("inventoryBridge.R", "harvestBridge.R", "actionDispatch.R", "spatialBridge.R"),
-             function(f) source(file.path(modulePath(sim), currentModule(sim), "R", f)))
-      # binSiteQuality() and devTypeTupleKey() are in this module's own R/ folder (copies of
-      # biomass_yieldTablesWS3's), which SpaDES loads into the module environment
-
-      # verify Python ws3 is importable
-      tryCatch(
-        reticulate::import("ws3"),
-        error = function(e) stop(
-          "biomass_ws3Harvest: cannot import Python 'ws3'. ",
-          "Run: pip install ws3\nOriginal error: ", e$message
-        )
-      )
-      ws3 <- reticulate::import("ws3")
-
-      # initialise ForestModel
-      ws3ModelPath <- file.path(outputPath(sim), "ws3")
-      if (!dir.exists(ws3ModelPath)) dir.create(ws3ModelPath, recursive = TRUE)
-      sim$.ws3fm <- ws3$forest$ForestModel(
-        model_name    = "LandR_WS3",
-        model_path    = ws3ModelPath,
-        base_year     = as.integer(P(sim)$ws3BaseYear),
-        horizon       = as.integer(P(sim)$ws3Horizon),
-        period_length = as.integer(P(sim)$ws3PeriodLength)
-      )
-      # Register 3 placeholder themes (speciesCode, site_quality, ecoregion) before
-      # adding any actions. nthemes() must equal len(dtype_key) = 3 or ws3 will
-      # raise IndexError: tuple index out of range when applying actions.
-      # With the THLB or harvest constraints, a 4th theme holds each stand's zone combination.
-      sim$.ws3fm$`_themes` <- reticulate::py_eval(if (.ws3UseZones(sim)) "[{}, {}, {}, {}]" else "[{}, {}, {}]")
-
-      # Register "clearcut" as a harvest action (is_harvest=True) with a minimum
-      # age operability constraint, following the spades_ws3 bootstrap_actions pattern.
-      # Also register "null" as the grow-in-place action via add_null_action().
-      # acodes passed to add_problem must include both.
-      py_main <- reticulate::import_main()
-      py_main$`_ws3fm_init`          <- sim$.ws3fm
-      py_main$`_ws3_min_harvest_age` <- as.integer(P(sim)$ws3MinHarvestAge)
-      reticulate::py_run_string("
-import ws3.forest as _ws3f_mod
-_fm   = _ws3fm_init
-_mask = tuple(['?'] * _fm.nthemes())
-_oe   = '_age >= %d and _age <= %d' % (_ws3_min_harvest_age, _fm.max_age)
-_tgt  = [(_mask, 1.0, None, None, None, None, None)]
-_fm.actions['clearcut']     = _ws3f_mod.Action('clearcut', targetage=0, is_harvest=True)
-_fm.oper_expr['clearcut']   = {_mask: _oe}
-_fm.transitions['clearcut'] = {_mask: {'': _tgt}}
-_fm.add_null_action()   # registers 'null' grow-in-place action
-del _fm, _ws3fm_init
-")
-
+      ## Only checks parameters and schedules events. It reads no other module's objects and builds
+      ## nothing in Python, so it may run before the other modules' inits (SpaDES runs it during
+      ## simInit with spades.allowInitDuringSimInit, as it has inputs no module creates). The ws3
+      ## model is built at the first ws3Plan (.ws3BuildModel()).
       if (isTRUE(P(sim)$writeDisturbanceTable) && length(P(sim)$harvestPrescription) != 1L)
         stop("harvestPrescription must be a single string (or NA_character_)")
       prio <- c(P(sim)$planPriority, P(sim)$harvestPriority)
@@ -230,6 +192,7 @@ del _fm, _ws3fm_init
         ## this one, nothing new has been applied.
         sim$.ws3AppliedAtPlan <- sim$appliedDisturbances
       }
+      if (is.null(sim$.ws3fm)) sim <- .ws3BuildModel(sim)   # the first plan builds the ws3 model
       sim <- .ws3Plan(sim)
       sim <- scheduleEvent(sim, time(sim) + P(sim)$ws3PeriodLength,
                            "biomass_ws3Harvest", "ws3Plan", eventPriority = P(sim)$planPriority)
@@ -278,6 +241,57 @@ del _fm, _ws3fm_init
     }
   )
   invisible(sim)
+}
+
+## Builds the ws3 ForestModel (sim$.ws3fm) in the Python session: an empty model with the period
+## length, horizon and base year of the parameters, 3 placeholder themes (4 with zones), and the
+## clearcut and null actions. Called by the first ws3Plan event, not by init, so that no Python
+## object is in the simList before the first plan (e.g. while other modules' inits run, or are cached).
+.ws3BuildModel <- function(sim) {
+  # verify Python ws3 is importable
+  ws3 <- tryCatch(
+    reticulate::import("ws3"),
+    error = function(e) stop(
+      "biomass_ws3Harvest: cannot import Python 'ws3'. ",
+      "Run: pip install ws3\nOriginal error: ", e$message
+    )
+  )
+
+  ws3ModelPath <- file.path(outputPath(sim), "ws3")
+  if (!dir.exists(ws3ModelPath)) dir.create(ws3ModelPath, recursive = TRUE)
+  sim$.ws3fm <- ws3$forest$ForestModel(
+    model_name    = "LandR_WS3",
+    model_path    = ws3ModelPath,
+    base_year     = as.integer(P(sim)$ws3BaseYear),
+    horizon       = as.integer(P(sim)$ws3Horizon),
+    period_length = as.integer(P(sim)$ws3PeriodLength)
+  )
+  # Register 3 placeholder themes (speciesCode, site_quality, ecoregion) before
+  # adding any actions. nthemes() must equal len(dtype_key) = 3 or ws3 will
+  # raise IndexError: tuple index out of range when applying actions.
+  # With the THLB or harvest constraints, a 4th theme holds each stand's zone combination.
+  sim$.ws3fm$`_themes` <- reticulate::py_eval(if (.ws3UseZones(sim)) "[{}, {}, {}, {}]" else "[{}, {}, {}]")
+
+  # Register "clearcut" as a harvest action (is_harvest=True) with a minimum
+  # age operability constraint, following the spades_ws3 bootstrap_actions pattern.
+  # Also register "null" as the grow-in-place action via add_null_action().
+  # acodes passed to add_problem must include both.
+  py_main <- reticulate::import_main()
+  py_main$`_ws3fm_init`          <- sim$.ws3fm
+  py_main$`_ws3_min_harvest_age` <- as.integer(P(sim)$ws3MinHarvestAge)
+  reticulate::py_run_string("
+import ws3.forest as _ws3f_mod
+_fm   = _ws3fm_init
+_mask = tuple(['?'] * _fm.nthemes())
+_oe   = '_age >= %d and _age <= %d' % (_ws3_min_harvest_age, _fm.max_age)
+_tgt  = [(_mask, 1.0, None, None, None, None, None)]
+_fm.actions['clearcut']     = _ws3f_mod.Action('clearcut', targetage=0, is_harvest=True)
+_fm.oper_expr['clearcut']   = {_mask: _oe}
+_fm.transitions['clearcut'] = {_mask: {'': _tgt}}
+_fm.add_null_action()   # registers 'null' grow-in-place action
+del _fm, _ws3fm_init
+")
+  sim
 }
 
 .ws3Plan <- function(sim) {

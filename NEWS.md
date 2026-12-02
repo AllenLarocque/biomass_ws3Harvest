@@ -1,26 +1,30 @@
 # biomass_ws3Harvest (development version)
 
-## Init order
+## The ws3 model is built at the first plan; the optional inputs are declared
 
-* `standInventory`, `thlb`, `harvestConstraints` and `appliedDisturbances` are no longer declared
-  in `inputObjects` (they are described in the parameters that read them). This works around
-  SpaDES.core's run-early rule: a module with declared inputs no module creates and no producer edge
-  left after dependency cycles are pruned runs its init during `simInit()` (with
-  `spades.allowInitDuringSimInit`) and is placed earlier in the load order. Declared, and created by
-  no module of a LandR simulation, they moved this module's init ahead of the LandR modules' inits,
-  so the init order at the defaults differed from earlier versions (and the cached inits after it
-  were not reused). The init sequence is again that of earlier versions. They will be declared again
-  once SpaDES.core no longer does this.
-* With `spades.moduleCodeChecks = TRUE` the four are reported as used but not declared; intended.
-* A project that supplies them must time this module's events after their producers' events
-  (`planPriority`, `harvestPriority`); the init reads none of them, so init order does not matter.
+* The init builds nothing: it checks the parameters and schedules the `ws3Plan` and `harvest` events.
+  The first `ws3Plan` imports Python ws3 and builds the ForestModel (`sim$.ws3fm`). Plans, cuts and
+  schedules are unchanged.
+* `standInventory`, `thlb`, `harvestConstraints` and `appliedDisturbances` are declared in
+  `inputObjects` again, as optional inputs used only when `useStandInventory`, `useThlb`,
+  `useHarvestConstraints` or `writeDisturbanceTable` is TRUE.
+* No LandR module creates these four, so with `spades.allowInitDuringSimInit = TRUE` SpaDES runs this
+  module's init during `simInit()`, and the load order may place it earlier. That is now harmless: the
+  init reads no other module's objects and creates no Python object.
+* The init no longer `source()`s the module's R files (into the global environment); SpaDES already
+  loads them into the module's environment.
 
 | Behaviour | Before | Now |
 |---|---|---|
-| Init order with LandR modules, SpaDES defaults | this module before biomass_yieldTablesWS3 | as in earlier versions: after it |
-| Init order with LandR modules, `spades.allowInitDuringSimInit = TRUE` | this module's init during `simInit()`, before Biomass_borealDataPrep | as in earlier versions: after Biomass_core and biomass_yieldTablesWS3 |
-| Declared inputs | 11 | 7 (the earlier six plus `disturbanceTable`) |
-| What the module reads | unchanged | unchanged |
+| What init does | imports ws3, builds the ForestModel, sources the R files | checks parameters, schedules events |
+| ws3 needed for init | yes | no (needed at the first `ws3Plan`) |
+| Python objects in the simList after init | `.ws3fm` | none |
+| Declared inputs | 7 | 11 (the four optional ones again) |
+| Init order with `spades.allowInitDuringSimInit = TRUE` | after Biomass_core and biomass_yieldTablesWS3 | may run during `simInit()`, before them |
+| Plans, cuts, schedules | unchanged | unchanged |
+
+Projects that cache other modules' inits with `spades.allowInitDuringSimInit = TRUE` may see those
+caches missed once, since the init order (and so the simList those inits see) can change.
 
 ## New parameters (defaults keep the previous behaviour)
 

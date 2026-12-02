@@ -124,6 +124,9 @@ test_that("the new parameters are declared with defaults that change nothing", {
   expect_identical(dflt("planPriority"), 2)
   expect_identical(dflt("harvestPriority"), 2.5)
   expect_true("disturbanceTable" %in% md$inputObjects$objectName)
+  inp <- md$inputObjects
+  expect_true("appliedDisturbances" %in% inp$objectName)
+  expect_match(inp$desc[match("appliedDisturbances", inp$objectName)], "^Optional.*`writeDisturbanceTable`")
   expect_true("disturbanceTable" %in% md$outputObjects$objectName)
   expect_true(any(grepl("^AllenLarocque/disturbanceTable@a38702bde0351b4797d037264fa85957de2a4647",
                         unlist(md$reqdPkgs))))

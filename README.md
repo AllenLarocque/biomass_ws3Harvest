@@ -27,29 +27,19 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep` |
 | `ws3YieldCurves` | named list | `biomass_yieldTablesWS3` |
 | `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
+| `standInventory` | `data.table` | Optional; used only when `useStandInventory = TRUE` |
+| `thlb` | `SpatRaster` | Optional; used only when `useThlb = TRUE`. 1 = in the timber harvesting land base |
+| `harvestConstraints` | `list` | Optional; used only when `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
+| `appliedDisturbances` | `data.table` | Optional; used only when `writeDisturbanceTable = TRUE`: the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
 
-Also read, but not declared in the metadata (see below):
+The four optional inputs are read at event time only. The init builds nothing: it checks the parameters
+and schedules the `ws3Plan` and `harvest` events, reads no other module's objects and creates no Python
+object. The ws3 model is built at the first `ws3Plan`.
 
-| Object | Class | Read when |
-|---|---|---|
-| `standInventory` | `data.table` | `useStandInventory = TRUE` |
-| `thlb` | `SpatRaster` | `useThlb = TRUE`. 1 = in the timber harvesting land base |
-| `harvestConstraints` | `list` | `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
-| `appliedDisturbances` | `data.table` | `writeDisturbanceTable = TRUE`, if present: the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
-
-These four are left out of `inputObjects` on purpose, as a workaround for SpaDES.core's run-early rule:
-a module that has declared inputs no module of the simulation creates, and no producer edge left once
-dependency cycles are pruned, runs its init during `simInit()` (with `spades.allowInitDuringSimInit`)
-and is placed earlier in the load order. All this module's other inputs come from modules in a
-dependency cycle with it, so declaring these four moved its init ahead of the LandR modules' inits even
-at the defaults, which changed the init order and the cache keys of the inits after it. They will be
-declared again once SpaDES.core no longer does this.
-
-- With `spades.moduleCodeChecks = TRUE`, SpaDES reports the four as used but not declared. That is
-  intended.
-- A project that supplies them must time this module's events after the events that produce them
-  (`planPriority`, `harvestPriority`). The init order does not matter for them: the init reads none of
-  them.
+No LandR module creates these four, so SpaDES may run this module's init early: with
+`spades.allowInitDuringSimInit = TRUE` (SpaDES.core's default is `FALSE`) it runs during `simInit()`, and
+the load order may place it before the LandR modules. That is harmless, since the init depends on nothing
+the other modules make, and no Python object sits in the simList while their inits run (or are cached).
 
 ### Output Objects
 
@@ -84,8 +74,8 @@ When other ws3 modules in the simulation read the period length too (e.g. `ws3Ve
 
 | Event | Priority | Timing |
 |---|---|---|
-| `init` | — | Once at sim start — import ws3, initialise ForestModel |
-| `ws3Plan` | `planPriority` (2) | Every `ws3PeriodLength` years (after `updateCurves` at priority 1) |
+| `init` | — | Once at sim start: checks parameters, schedules `ws3Plan` and `harvest`; builds nothing |
+| `ws3Plan` | `planPriority` (2) | Every `ws3PeriodLength` years (after `updateCurves` at priority 1); the first one imports ws3 and builds the ForestModel |
 | `harvest` | `harvestPriority` (2.5) | Every year: the cut allocated to that year (applied, written as planned rows, or both) |
 
 ### Planned rows (`writeDisturbanceTable = TRUE`)
@@ -127,15 +117,16 @@ cells, the fire module must record its burns as applied rows of the disturbance 
 
 ### Preconditions for a project
 
-- **Live Python session.** The ws3 model lives in the Python session (`sim$.ws3fm`, a Python object), and
-  the plan, the yearly `harvest` event and the constraint helpers call into it. Do not cache this module's
-  `init` (or any event): an init restored from the cache returns a dead Python reference. Leave
-  `.useCache` unset or `FALSE` for this module.
+- **Live Python session.** The ws3 model lives in the Python session (`sim$.ws3fm`, a Python object, built
+  at the first `ws3Plan`), and the plan and the constraint helpers call into it. Do not cache this
+  module's events: a simList restored from the cache holds a dead Python reference. Leave `.useCache` unset
+  or `FALSE` for this module. Its init builds nothing, so other modules' cached inits never hold a Python
+  object of this module.
 - **Event-time inputs after their producers.** `standInventory`, `thlb`, `harvestConstraints` and
-  `appliedDisturbances` are read at event time, not declared (see Input Objects), so SpaDES does not order
-  events by them. Set `planPriority` after the event that builds `standInventory` in the plan year (and
-  after the curve update), and `harvestPriority` after the other planners' planned rows and before the
-  module that applies `disturbanceTable`.
+  `appliedDisturbances` are read at event time only, so their producers' inits need not run first, but their
+  events must. Set `planPriority` after the event that builds `standInventory` in the plan year (and after
+  the curve update), and `harvestPriority` after the other planners' planned rows and before the module that
+  applies `disturbanceTable`.
 - **Fire through the disturbance table.** For the planned-row skips to see a fire, the fire must be
   recorded as applied rows (`appliedDisturbances`); see above.
 

@@ -1,11 +1,12 @@
-## Init order with LandR-like modules. SpaDES.core runs during simInit() the init of a module that has
-## a declared input no module of the simulation creates and no producer edge left once dependency
-## cycles are pruned (with spades.allowInitDuringSimInit = TRUE, as WS3_LandR sets it); its topological
-## load order also places such a module earlier. This module creates cohortData and pixelGroupMap, which
-## the LandR modules also expect, so all its producer edges are pruned. Its event-time inputs
-## (standInventory, thlb, harvestConstraints, appliedDisturbances) are therefore not declared, and the
-## init sequence is that of the versions before they were added. The stubs stand for
-## Biomass_borealDataPrep, Biomass_core and biomass_yieldTablesWS3.
+## Init with LandR-like modules. SpaDES.core runs during simInit() the init of a module that has a
+## declared input no module of the simulation creates and no producer edge left once dependency cycles
+## are pruned, when spades.allowInitDuringSimInit is TRUE (as WS3_LandR sets it; SpaDES.core's default
+## is FALSE), and its load order may place such a module earlier. This module declares four optional
+## inputs no LandR module creates (standInventory, thlb, harvestConstraints, appliedDisturbances), so
+## its init may run early. That is harmless because its init only checks parameters and schedules
+## events: it reads no other module's objects and builds no Python object. The ws3 model is built at
+## the first ws3Plan. The stubs stand for Biomass_borealDataPrep, Biomass_core and
+## biomass_yieldTablesWS3.
 
 writeStub <- function(modulePath, name, inputs, outputs) {
   dir.create(file.path(modulePath, name), recursive = TRUE, showWarnings = FALSE)
@@ -43,56 +44,82 @@ landrLikeSimInit <- function(modulePath) {
                  cachePath = tempfile("bwhCache"))))
 }
 
-## the module inits in the order they ran (during simInit) and then are queued
-initSequence <- function(sim) {
-  cd <- SpaDES.core::completed(sim)
-  ev <- SpaDES.core::events(sim)
-  ran <- cd[cd$eventType == "init", ]$moduleName
-  queued <- ev[ev$eventType == "init", ]$moduleName
-  setdiff(c(ran, queued), c("checkpoint", "save", "progress", "load"))
+## the names of the simList's objects that are Python objects, or hold one in a list
+pythonObjects <- function(sim) {
+  isPy <- function(x) inherits(x, "python.builtin.object") ||
+    (is.list(x) && any(vapply(x, isPy, logical(1))))
+  nms <- ls(SpaDES.core::envir(sim), all.names = TRUE)
+  nms[vapply(nms, function(n) isPy(get(n, envir = SpaDES.core::envir(sim))), logical(1))]
 }
 
-## recorded with this fixture and the module at 850213e (before the event-time inputs were added),
-## with the options below; ad441cb gave dataPrepStub, coreStub, biomass_ws3Harvest, yieldStub,
-## running this module's init during simInit when allowed
-oldSequence <- c("dataPrepStub", "coreStub", "yieldStub", "biomass_ws3Harvest")
-
-test_that("SpaDES options at their defaults: the init sequence is that of earlier versions", {
-  skip_if_not_installed("SpaDES.core")
-  withr::local_options(spades.useRequire = FALSE)  # no package installation in tests
-  sim <- landrLikeSimInit(landrLikeModulePath())
+## did this module's init run (during simInit, or since)?
+initRan <- function(sim) {
   cd <- SpaDES.core::completed(sim)
-  expect_false("biomass_ws3Harvest" %in% cd[cd$eventType == "init", ]$moduleName)
-  expect_identical(initSequence(sim), oldSequence)
-})
+  "biomass_ws3Harvest" %in% cd[cd$eventType == "init", ]$moduleName
+}
 
-test_that("with spades.allowInitDuringSimInit (as WS3_LandR): the init is not run during simInit", {
+for (allowEarly in c(FALSE, TRUE)) {
+  test_that(paste0("allowInitDuringSimInit = ", allowEarly, ": simInit succeeds and init leaves no Python object"), {
+    skip_if_not_installed("SpaDES.core")
+    withr::local_options(spades.useRequire = FALSE, spades.allowInitDuringSimInit = allowEarly)
+    sim <- landrLikeSimInit(landrLikeModulePath())
+    expect_s4_class(sim, "simList")
+    if (allowEarly)   # the inputs no module creates: the init runs during simInit
+      expect_true(initRan(sim))
+    if (!initRan(sim)) sim <- suppressMessages(SpaDES.core::spades(sim, events = "init"))
+    expect_true(initRan(sim))
+    expect_identical(pythonObjects(sim), character(0))
+    expect_null(sim$.ws3fm)
+    ev <- SpaDES.core::events(sim)
+    ev <- ev[ev$moduleName == "biomass_ws3Harvest", ]
+    expect_setequal(ev$eventType, c("ws3Plan", "harvest"))
+    expect_identical(unique(ev$eventTime), 2011)
+  })
+
+  test_that(paste0("allowInitDuringSimInit = ", allowEarly, ": the first ws3Plan builds the model; cuts and schedule as the baseline"), {
+    skip_if_not_installed("SpaDES.core")
+    skip_if_no_ws3_105()
+    withr::local_options(spades.allowInitDuringSimInit = allowEarly)
+    ## made with the module at an earlier commit; see fixtures/make_defaultRun_base.R
+    ref <- readRDS(file.path("fixtures", "defaultRun_base.rds"))
+    run <- toyRun()
+    expect_true(inherits(run$sim$.ws3fm, "python.builtin.object"))
+    expect_identical(pythonObjects(run$sim), ".ws3fm")
+    st <- toyRunState(run)
+    expect_identical(st$cuts, ref$cuts)
+    expect_identical(st$ws3HarvestSchedule$period, ref$ws3HarvestSchedule$period)
+    expect_equal(st$ws3HarvestSchedule$vol_harvested, ref$ws3HarvestSchedule$vol_harvested,
+                 tolerance = 1e-6)
+    if (!allowEarly) {   # SpaDES defaults: the whole state, events included, as the baseline
+      exact <- setdiff(names(ref), "ws3HarvestSchedule")
+      expect_identical(st[exact], ref[exact])
+    }
+  })
+}
+
+test_that("init builds no ws3 model, even with ws3 available", {
   skip_if_not_installed("SpaDES.core")
-  withr::local_options(spades.useRequire = FALSE, spades.allowInitDuringSimInit = TRUE)
-  sim <- landrLikeSimInit(landrLikeModulePath())
-  cd <- SpaDES.core::completed(sim)
-  expect_true(all(c("dataPrepStub", "coreStub") %in% cd[cd$eventType == "init", ]$moduleName))  # the rule is active
-  expect_false("biomass_ws3Harvest" %in% cd[cd$eventType == "init", ]$moduleName)
-  expect_identical(initSequence(sim), oldSequence)
+  skip_if_no_ws3()
+  sim <- bwhSimInit(params = list(biomass_ws3Harvest = list(useThlb = TRUE, useHarvestConstraints = TRUE)))
+  sim <- suppressMessages(SpaDES.core::spades(sim, events = "init"))
+  expect_identical(pythonObjects(sim), character(0))
 })
 
-test_that("diagnostic: no declared input of this module is left unresolved in that fixture", {
-  skip_if_not_installed("SpaDES.core")
-  ## .depsPruneEdges is internal to SpaDES.core: skip this diagnostic if it is gone or renamed
-  pruneEdges <- tryCatch(utils::getFromNamespace(".depsPruneEdges", "SpaDES.core"), error = function(e) NULL)
-  skip_if(!is.function(pruneEdges), "SpaDES.core has no internal .depsPruneEdges")
-  withr::local_options(spades.useRequire = FALSE, spades.dotInputObjects = FALSE)
-  sim <- landrLikeSimInit(landrLikeModulePath())
-  ## the edge list SpaDES.core's resolveDepsRunInitIfPoss() uses
-  el <- pruneEdges(SpaDES.core::depsEdgeList(sim, FALSE))
-  expect_identical(el[el$from == "_INPUT_" & el$to == "biomass_ws3Harvest", ]$objName, character(0))
-})
-
-test_that("the declared inputs are those of the earlier versions plus disturbanceTable, which it creates", {
+test_that("the declared inputs: the earlier six, disturbanceTable, and the four optional ones", {
   skip_if_not_installed("SpaDES.core")
   md <- SpaDES.core::moduleMetadata(module = "biomass_ws3Harvest", path = bwhModulePath())
-  expect_setequal(md$inputObjects$objectName,
+  inp <- md$inputObjects
+  expect_setequal(inp$objectName,
                   c("cohortData", "pixelGroupMap", "biomassMap", "species", "speciesEcoregion",
-                    "ws3YieldCurves", "disturbanceTable"))
+                    "ws3YieldCurves", "disturbanceTable",
+                    "standInventory", "thlb", "harvestConstraints", "appliedDisturbances"))
+  opt <- c(standInventory = "useStandInventory", thlb = "useThlb",
+           harvestConstraints = "useHarvestConstraints", appliedDisturbances = "writeDisturbanceTable")
+  for (o in names(opt)) {
+    d <- inp$desc[match(o, inp$objectName)]
+    expect_match(d, "^Optional", info = o)
+    expect_match(d, paste0("`", opt[[o]], "`"), fixed = TRUE, info = o)
+    expect_true(is.na(inp$sourceURL[match(o, inp$objectName)]), info = o)
+  }
   expect_true("disturbanceTable" %in% md$outputObjects$objectName)
 })

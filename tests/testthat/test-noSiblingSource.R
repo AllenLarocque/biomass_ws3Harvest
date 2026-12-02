@@ -8,14 +8,16 @@ test_that("the module's helper functions load from its own R/ folder", {
     expect_true(exists(fn, envir = modEnv, inherits = FALSE), info = fn)
 })
 
-test_that("init runs with no sibling biomass_yieldTablesWS3 folder", {
+test_that("init and the first plan run with no sibling biomass_yieldTablesWS3 folder", {
   skip_if_not_installed("SpaDES.core")
   skip_if_no_ws3()
   mp <- bwhModulePath()
   expect_false(dir.exists(file.path(mp, "biomass_yieldTablesWS3")))
   sim <- bwhSimInit(modulePath = mp, params = list(.globals = list(ws3PeriodLength = 10L)))
   sim <- suppressMessages(SpaDES.core::spades(sim, events = "init"))
-  expect_true(inherits(sim$.ws3fm, "python.builtin.object"))
+  expect_null(sim$.ws3fm)   # init builds no ws3 model; the first ws3Plan does
+  run <- toyRun(end = 2011, modulePath = mp)
+  expect_true(inherits(run$sim$.ws3fm, "python.builtin.object"))
 })
 
 test_that("the copies match biomass_yieldTablesWS3's functions", {

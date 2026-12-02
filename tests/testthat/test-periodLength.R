@@ -22,15 +22,14 @@ test_that("the module reads the parameter, never .globals directly", {
   expect_false(any(grepl(".globals$ws3PeriodLength", code, fixed = TRUE)))
 })
 
-test_that("init builds the ForestModel with the parameter's period length", {
+test_that("the first ws3Plan builds the ForestModel with the parameter's period length", {
   skip_if_not_installed("SpaDES.core")
   skip_if_no_ws3()
   mp <- bwhModulePath()
   for (case in list(list(params = list(), expect = 10L),
                     list(params = list(.globals = list(ws3PeriodLength = 5L)), expect = 5L))) {
-    sim <- bwhSimInit(modulePath = mp, params = case$params)
-    sim <- suppressMessages(SpaDES.core::spades(sim, events = "init"))
-    expect_identical(reticulate::py_to_r(sim$.ws3fm$period_length), case$expect)
+    run <- toyRun(params = case$params, end = 2011, modulePath = mp)
+    expect_identical(reticulate::py_to_r(run$sim$.ws3fm$period_length), case$expect)
   }
 })
 
