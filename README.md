@@ -169,12 +169,22 @@ constraints:
   therefore counts in its zones' areas, in each share row's young area while younger than `belowAge`, and
   in the over-the-limit check above, so the share caps hold across plans when nothing regenerates. A cut
   cell that has a stand again is planned from that stand and leaves the history.
+- **Time since disturbance.** With `useStandInventory`, when `standInventory` has a `yearsSinceDisturbance`
+  column (e.g. from standInventory_LandR; NA = none recorded), a pixel counts as young for `maxShareBelowAge`
+  (the share rows and the over-the-limit check) by `min(age, yearsSinceDisturbance)`, not by its age: LandR
+  regenerates cohorts in batches at one age, so cohort age can understate how recently a stand was cut. Its
+  age still drives growth, yields and operability. In the model, the pixel's zone theme value carries the
+  difference as an offset (`"A+B~30"`: age class minus the age class of the time since disturbance), and
+  stands are split by it; once ws3 harvests the stratum, the offset no longer applies. NA, or a value not
+  below the age, means the age is used. Without the column, or without a `maxShareBelowAge` rule, nothing
+  changes. A cut cell back in the inventory is young by `min(age, yearsSinceDisturbance)` like any other
+  pixel; one with no inventory row is still aged from this module's cut (above).
 - ws3's spatial allocation cuts whole cells and allocates each development type and age separately, so
   several strata in one zone can round up in the same year. A year's young area in a zone whose cap binds
   can therefore exceed the cap: typically by under one cell per zone per year, but this is not a guaranteed
   bound. Measure it with an independent zone-share check of the yearly cuts.
 - Zone layers must hold only 1 and NA (other values stop the run, naming the layer). Zone names may not be
-  `none` or contain `+` or `|`; `notThlb` is reserved when `useThlb = TRUE`. At most 30 zone layers (the
+  `none` or contain `+`, `~` or `|`; `notThlb` is reserved when `useThlb = TRUE`. At most 30 zone layers (the
   rule zones, plus `notThlb` with `useThlb`), a limit of the zone-combination encoding.
 - A rule zone with no stand in the model, or whose minimum age is above the model's maximum age, is
   reported by message.

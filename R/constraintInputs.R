@@ -22,7 +22,7 @@ notThlbZone <- "notThlb"
 # types and their parameter columns are .ws3RuleParams (ws3Constraints.R). Stops on missing
 # columns or parameters, rules naming layers not in `zones`, zones whose geometry differs from
 # `template`, zone layers with values other than 1 and NA, zone names that cannot be a ws3 theme
-# value ("none", or containing "+" or "|"), and, with `useThlb`, a zone named "notThlb" (reserved
+# value ("none", or containing "+", "~" or "|"), and, with `useThlb`, a zone named "notThlb" (reserved
 # for the cells outside the THLB).
 readHarvestConstraints <- function(harvestConstraints, template, skipUnsupported = FALSE,
                                    useThlb = FALSE) {
@@ -64,10 +64,11 @@ readHarvestConstraints <- function(harvestConstraints, template, skipUnsupported
     stop("harvestConstraints: rule(s) name zone layer(s) not in zones: ", paste(noLayer, collapse = ", "))
   ruleZones <- unique(rules$zoneLayer)
   badName <- ruleZones[ruleZones == "none" | grepl("+", ruleZones, fixed = TRUE) |
+                         grepl("~", ruleZones, fixed = TRUE) |
                          grepl("|", ruleZones, fixed = TRUE)]
   if (length(badName))
     stop("harvestConstraints: zone name(s) ", paste0("'", badName, "'", collapse = ", "),
-         " cannot be used: a zone may not be named 'none' or contain '+' or '|'")
+         " cannot be used: a zone may not be named 'none' or contain '+', '~' or '|'")
   if (isTRUE(useThlb) && notThlbZone %in% ruleZones)
     stop("harvestConstraints: the zone name '", notThlbZone, "' is reserved for the cells outside ",
          "the thlb when useThlb is TRUE")
@@ -125,17 +126,20 @@ zoneMembership <- function(template, zones = NULL, operable = NULL) {
 #             as dominantCohort() does), the stand's ID in `pixelGroup`
 #   standMap  SpatRaster of stand IDs (NA or 0 where there is no stand)
 #   member    zoneMembership() result for the cells of standMap
+#   youngOffset  NULL, or an integer per cell of standMap: the young-clock offset (youngClockOffset())
+#             appended to the cell's combination (ws3YoungTheme()), so stands are split by it too
 #
 # Returns list(stands, standMap, standLookup): one stand row per stand and zone combination present
 # in its cells, with the combination in `zoneCombo` ("A", "A+B", ..., or "none") and a new block ID
 # 1..n in `pixelGroup` (in stand order, then by each combination's first cell); a map of those block
 # IDs (NA elsewhere, including cells of stand IDs not in `stands`); and data.table(blockID, standID).
-zoneStands <- function(stands, standMap, member) {
+zoneStands <- function(stands, standMap, member, youngOffset = NULL) {
   st <- dominantCohort(stands)
   ids <- terra::values(standMap, mat = FALSE)
   cells <- which(!is.na(ids) & ids != 0 & ids %in% st$pixelGroup)
   combo <- if (ncol(member) == 0L) rep("none", length(cells)) else
     ws3ZoneThemes(data.table(cell = cells), member[cells, , drop = FALSE])$zoneCombo
+  if (!is.null(youngOffset)) combo <- ws3YoungTheme(combo, youngOffset[cells])
   px <- data.table(cell = cells, standID = ids[cells], zoneCombo = combo)
   blocks <- px[, list(first = min(cell)), by = list(standID, zoneCombo)]
   blocks[, standOrder := match(standID, st$pixelGroup)]

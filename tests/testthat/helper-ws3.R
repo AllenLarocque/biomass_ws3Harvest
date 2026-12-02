@@ -112,8 +112,10 @@ toySolve <- function(rules, stands = toyStands(), minHarvestAge = 30L, youngZone
                      youngBelow = 20, period = NULL, zoneAreas = NULL) {
   reticulate::py_run_string(.toyPython)
   main <- reticulate::import_main(convert = FALSE)
-  zoneCols <- setdiff(names(stands), c("standID", "dev", "age", "area_ha"))
+  zoneCols <- setdiff(names(stands), c("standID", "dev", "age", "area_ha", "youngOffset"))
   st <- ws3ZoneThemes(stands, zones = stands[, ..zoneCols])
+  if ("youngOffset" %in% names(st))   # each stand's young-clock offset in its zone theme value
+    st[, zoneCombo := ws3YoungTheme(zoneCombo, youngOffset)]
   fm <- main$`_toy_build`(file.path(tempdir(), "ws3toy"), as.list(st$dev), as.list(st$zoneCombo),
                          as.list(as.integer(st$age)), as.list(st$area_ha),
                          as.integer(minHarvestAge), 3L, 10L)
@@ -143,6 +145,7 @@ toySolve <- function(rules, stands = toyStands(), minHarvestAge = 30L, youngZone
 
 ## harvested area of the stands in `zone` (by zone combination), per period 1..3
 zoneHarvest <- function(schedule, zone) {
-  inZone <- vapply(strsplit(schedule$zoneCombo, "+", fixed = TRUE), function(z) zone %in% z, logical(1))
+  inZone <- vapply(strsplit(sub("~.*$", "", schedule$zoneCombo), "+", fixed = TRUE),
+                   function(z) zone %in% z, logical(1))
   vapply(1:3, function(t) sum(schedule$area[inZone & schedule$period == t]), numeric(1))
 }

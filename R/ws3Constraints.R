@@ -16,22 +16,37 @@
 #   belowAge right after that period's actions, at most maxShare x the zone's area. A zone whose
 #   initial stands alone (with no harvest) are over the limit at the start of a period gets no
 #   harvest in that period, and that row is dropped for that period, so the problem stays feasible.
+# - young clock: a zone theme value may end in "~<offset>" ("A+B~30"): the stand counts as young
+#   in the share rows and the over-limit check while its age minus the offset is below belowAge,
+#   until it is harvested (then by its age again). The offset (years, a multiple of the period
+#   length) is age class minus the age class of the time since the stand's last disturbance
+#   (youngClockOffset()); the age itself, which drives growth and yields, is unchanged.
 
 .ws3ConstraintsPython <- "
 import functools as _w3c_ft
+
+def _w3c_split(value):
+    # (zones, young-clock offset) of a zone theme value: 'A+B' -> (['A', 'B'], 0), 'A~30' -> (['A'], 30)
+    combo, _, off = value.partition('~')
+    return combo.split('+'), (int(off) if off else 0)
 
 def _w3c_combos(fm, ti):
     return sorted(set(dtk[ti] for dtk in fm.dtypes))
 
 def _w3c_zone_area(fm, ti, zone, period=0):
-    return float(sum(a for dtk, dt in fm.dtypes.items() if zone in dtk[ti].split('+')
+    return float(sum(a for dtk, dt in fm.dtypes.items() if zone in _w3c_split(dtk[ti])[0]
                      for a in dt._areas[period].values()))
 
 def _w3c_young_unharvested(fm, ti, zone, below, period):
-    # area of the zone younger than `below` at the start of `period` (1 = the inventory), with no harvest
+    # area of the zone younger than `below` (by its young clock: age minus offset) at the start of
+    # `period` (1 = the inventory), with no harvest
     shift = (int(period) - 1) * fm.period_length
-    return float(sum(a for dtk, dt in fm.dtypes.items() if zone in dtk[ti].split('+')
-                     for age, a in dt._areas[0].items() if age + shift < below))
+    total = 0.
+    for dtk, dt in fm.dtypes.items():
+        zones, off = _w3c_split(dtk[ti])
+        if zone in zones:
+            total += sum(a for age, a in dt._areas[0].items() if age + shift - off < below)
+    return float(total)
 
 def _w3c_set_operability(fm, ti, combo, minage, open_periods, acode):
     # register the theme value, so masks can name it
@@ -65,12 +80,19 @@ def _w3c_set_inoperable(fm, ti, value, acode):
     return n
 
 def _w3c_young(fm, path, ti, combos, below):
-    # {period: area of the path's stratum if it is in the zone and younger than `below` after the action}
+    # {period: area of the path's stratum if it is in the zone and younger than `below` after the
+    # action}; by the young clock (age minus the theme value's offset) until the path's first harvest
     out = {}
+    cut = False
     for n in path:
         d = n.data()
-        if d['_dtk'][ti] in combos and d['_age'] < below:
-            out[d['period']] = out.get(d['period'], 0.) + d['area']
+        if fm.is_harvest(d['acode']):
+            cut = True
+        value = d['_dtk'][ti]
+        if value in combos:
+            off = 0 if cut else _w3c_split(value)[1]
+            if d['_age'] - off < below:
+                out[d['period']] = out.get(d['period'], 0.) + d['area']
     return out
 
 def _w3c_share_rows(names, tis, combos, belows, ubs):
@@ -143,8 +165,9 @@ ws3ZoneThemes <- function(standTable, zones, column = "zoneCombo") {
   }
   if (is.null(zoneNames) || anyNA(zoneNames) || any(!nzchar(zoneNames)) || anyDuplicated(zoneNames))
     stop("zones must have unique, non-empty names")
-  if (any(grepl("+", zoneNames, fixed = TRUE)) || "none" %in% zoneNames)
-    stop("zone names must not contain '+' or be 'none'")
+  if (any(grepl("+", zoneNames, fixed = TRUE)) || any(grepl("~", zoneNames, fixed = TRUE)) ||
+      "none" %in% zoneNames)
+    stop("zone names must not contain '+' or '~' or be 'none'")
   if (length(zoneNames) > 30L)
     stop("ws3ZoneThemes handles at most 30 zone layers, not ", length(zoneNames))
   member <- matrix(!is.na(m) & m != 0, nrow = nrow(m))
@@ -158,6 +181,38 @@ ws3ZoneThemes <- function(standTable, zones, column = "zoneCombo") {
   out <- data.table::copy(data.table::as.data.table(standTable))
   data.table::set(out, j = column, value = ustr[match(key, ukey)])
   out
+}
+
+#' Zone theme values with a young-clock offset
+#'
+#' @param zoneCombo zone combination values ("A", "A+B", "none").
+#' @param offset integer young-clock offsets in years (youngClockOffset()); 0 or NA leaves the value
+#'   unchanged.
+#' @return `zoneCombo` with "~<offset>" appended where the offset is positive.
+ws3YoungTheme <- function(zoneCombo, offset) {
+  offset[is.na(offset)] <- 0L
+  ifelse(offset > 0, paste0(zoneCombo, "~", as.integer(offset)), zoneCombo)
+}
+
+#' The zones of zone theme values
+#'
+#' @return list, one character vector of zone names per value ("none" has none); a young-clock
+#'   offset ("~30") is ignored.
+ws3ComboZones <- function(value) {
+  lapply(sub("~.*$", "", value), function(v) if (v == "none") character(0) else strsplit(v, "+", fixed = TRUE)[[1]])
+}
+
+#' Young-clock offset: how much older a stand is than the time since its last disturbance
+#'
+#' @param age stand age (years).
+#' @param ysd years since the stand's last disturbance; NA = none recorded (the age is used).
+#' @param periodLength ws3 period length (ages are in classes of it, as ws3AgeClass()).
+#' @return integer, `ws3AgeClass(age) - ws3AgeClass(min(age, ysd))`: 0 when ysd is NA or not below
+#'   the age.
+youngClockOffset <- function(age, ysd, periodLength) {
+  if (any(ysd < 0, na.rm = TRUE)) stop("yearsSinceDisturbance has negative values")
+  young <- ifelse(is.na(ysd), age, pmin(age, ysd))
+  as.integer(ws3AgeClass(age, periodLength) - ws3AgeClass(young, periodLength))
 }
 
 #' Zone areas in a ws3 model
@@ -242,7 +297,7 @@ ws3AddConstraintRules <- function(fm, rules, zoneAreas = NULL, period = NULL, mi
   horizon <- reticulate::py_to_r(fm$horizon)
   maxAge <- reticulate::py_to_r(fm$max_age)
   combos <- unlist(reticulate::py_to_r(main$`_w3c_combos`(fm, ti)))
-  zonesIn <- function(combo) if (combo == "none") character(0) else strsplit(combo, "+", fixed = TRUE)[[1]]
+  zonesIn <- function(combo) ws3ComboZones(combo)[[1]]
 
   share <- rules[type == "maxShareBelowAge"]
   if (is.null(zoneAreas) && nrow(share)) zoneAreas <- ws3ZoneAreas(fm, unique(share$zoneLayer), zoneTheme)

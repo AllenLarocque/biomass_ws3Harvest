@@ -184,3 +184,15 @@ ws3StandArea <- function(standMap) {
   data.table::setattr(out, "cellArea_ha", cellArea)
   out
 }
+
+# inventoryYoungOffset(): the young-clock offset of every cell of pixelGroupMap (0 where there is
+# none), from the inventory's yearsSinceDisturbance (NA = none recorded) and the planned pixels `px`
+# (inventoryPixels()): youngClockOffset() of each pixel's age and years since disturbance
+inventoryYoungOffset <- function(standInventory, px, periodLength) {
+  ysd <- wholeIntegers(standInventory$yearsSinceDisturbance, "yearsSinceDisturbance")
+  ysd <- ysd[match(px$pixelIndex, as.integer(standInventory$pixelIndex))]
+  if (any(ysd < 0L, na.rm = TRUE)) stop("standInventory: yearsSinceDisturbance has negative values")
+  off <- integer(attr(px, "pixelGroupMapCells"))
+  off[px$pixelIndex] <- youngClockOffset(px$age, ysd, periodLength)
+  off
+}
