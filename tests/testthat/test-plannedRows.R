@@ -128,7 +128,7 @@ test_that("the new parameters are declared with defaults that change nothing", {
   expect_true("appliedDisturbances" %in% inp$objectName)
   expect_match(inp$desc[match("appliedDisturbances", inp$objectName)], "^Optional.*`writeDisturbanceTable`")
   expect_true("disturbanceTable" %in% md$outputObjects$objectName)
-  expect_true(any(grepl("^AllenLarocque/disturbanceTable@a38702bde0351b4797d037264fa85957de2a4647",
+  expect_true(any(grepl("^AllenLarocque/disturbanceTable@1c7e598250e005df4d21762e9a79dccfc18b04e6",
                         unlist(md$reqdPkgs))))
 })
 
