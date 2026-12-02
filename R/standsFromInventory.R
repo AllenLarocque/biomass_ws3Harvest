@@ -187,12 +187,21 @@ ws3StandArea <- function(standMap) {
 
 # inventoryYoungOffset(): the young-clock offset of every cell of pixelGroupMap (0 where there is
 # none), from the inventory's yearsSinceDisturbance (NA = none recorded) and the planned pixels `px`
-# (inventoryPixels()): youngClockOffset() of each pixel's age and years since disturbance
-inventoryYoungOffset <- function(standInventory, px, periodLength) {
+# (inventoryPixels()): youngClockOffset() of each pixel's age and years since disturbance. The offset
+# is 0 (no change to any result, and no extra development type) where it cannot matter: in cells
+# outside every share-rule zone (`inShareZone` FALSE, one value per cell; NULL = all inside), and
+# where the young clock's age class is at least `maxBelowAge` (the largest belowAge of the share rules:
+# such a pixel is not young by its young clock or its age before ws3 harvests it, and after a harvest
+# the offset no longer applies).
+inventoryYoungOffset <- function(standInventory, px, periodLength, inShareZone = NULL, maxBelowAge = Inf) {
   ysd <- wholeIntegers(standInventory$yearsSinceDisturbance, "yearsSinceDisturbance")
   ysd <- ysd[match(px$pixelIndex, as.integer(standInventory$pixelIndex))]
   if (any(ysd < 0L, na.rm = TRUE)) stop("standInventory: yearsSinceDisturbance has negative values")
+  o <- youngClockOffset(px$age, ysd, periodLength)
+  clock <- ws3AgeClass(px$age, periodLength) - o
+  o[clock >= maxBelowAge] <- 0L
+  if (!is.null(inShareZone)) o[!inShareZone[px$pixelIndex]] <- 0L
   off <- integer(attr(px, "pixelGroupMapCells"))
-  off[px$pixelIndex] <- youngClockOffset(px$age, ysd, periodLength)
+  off[px$pixelIndex] <- o
   off
 }

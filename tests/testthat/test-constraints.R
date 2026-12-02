@@ -67,11 +67,14 @@ test_that("harvestConstraints is checked lightly, by column name, as simpleHarve
                "harvestConstraints: the zone name 'notThlb' is reserved .* when useThlb is TRUE")
   expect_identical(names(readHarvestConstraints(nt, tmpl)$zones), c("notThlb", "B"))
   ## names that cannot be a ws3 theme value
-  for (nm in c("none", "a+b", "a|b", "a~b")) {
+  for (nm in c("none", "a+b", "a|b")) {
     bad <- hc; names(bad$zones)[1] <- nm; bad$rules <- data.table::copy(hc$rules)[1, zoneLayer := nm]
     expect_error(readHarvestConstraints(bad, tmpl), "harvestConstraints: zone name\\(s\\) .* cannot be used",
                  label = nm)
   }
+  ## '~' is allowed in zone names (it is refused only with the young clock, in zoneStands())
+  ok <- hc; names(ok$zones)[1] <- "riparian~east"; ok$rules <- data.table::copy(hc$rules)[1, zoneLayer := "riparian~east"]
+  expect_true("riparian~east" %in% names(readHarvestConstraints(ok, tmpl)$zones))
   ## zone layers hold 1 and NA only, so every planner reads the same membership
   for (v in c(0, 2, 0.5)) {
     vals <- terra::values(hc$zones); vals[30, "B"] <- v
@@ -547,4 +550,46 @@ test_that("a negative yearsSinceDisturbance stops", {
   skip_if_not_installed("SpaDES.core")
   skip_if_no_ws3_105()
   expect_error(invRun(toyInventory(ysd = -1L), end = 2011), "yearsSinceDisturbance.*negative")
+})
+
+test_that("a zone named with '~' works unless the young clock is active, where it stops", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  zone <- 51:100
+  hc <- shareRule(zone); hcT <- toyConstraints(list(`riparian~east` = zone),
+    list(zoneLayer = "riparian~east", type = "maxShareBelowAge", maxShare = 0.2, belowAge = 20))
+  ## inactive: no yearsSinceDisturbance column, or no inventory; the same plan as a plain name
+  expect_identical(invRun(toyInventory(), hc = hcT)$cuts, invRun(toyInventory(), hc = hc)$cuts)
+  plain <- toyRun(list(useHarvestConstraints = TRUE), end = 2020, objects = list(harvestConstraints = hc))
+  tilde <- toyRun(list(useHarvestConstraints = TRUE), end = 2020, objects = list(harvestConstraints = hcT))
+  expect_identical(tilde$cuts, plain$cuts)
+  ## active: the column and a share rule
+  ysd <- rep(NA_integer_, 100); ysd[51:55] <- 5L
+  expect_error(invRun(toyInventory(ysd = ysd), hc = hcT, end = 2011), "riparian~east.*young-clock")
+})
+
+test_that("pixels outside share zones, or old by their young clock, get no offset and no extra development type", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  ysd <- rep(NA_integer_, 100)
+  ysd[1:25] <- 5L      # pixel group 1 (age 60): outside the share zone 51-100
+  ysd[76:100] <- 50L   # pixel group 4 (age 100): young clock 50 >= belowAge 20
+  ref <- invRun(toyInventory())
+  run <- invRun(toyInventory(ysd = ysd))
+  expect_identical(run$cuts, ref$cuts)
+  nd <- reticulate::py_eval("lambda fm: sorted(k[3] for k, dt in fm.dtypes.items() if sum(dt._areas[0].values()) > 0)")
+  expect_identical(reticulate::py_to_r(nd(run$sim$.ws3fm)), reticulate::py_to_r(nd(ref$sim$.ws3fm)))
+  expect_false(any(grepl("~", unlist(reticulate::py_to_r(nd(run$sim$.ws3fm))), fixed = TRUE)))
+  ## inventoryYoungOffset() itself
+  L <- toyLandscape()
+  px <- inventoryPixels(toyInventory(ysd = ysd), L$pixelGroupMap, 2011)
+  off <- inventoryYoungOffset(toyInventory(ysd = ysd), px, 10L,
+                              inShareZone = seq_len(100) %in% 51:100, maxBelowAge = 20)
+  expect_identical(off, integer(100))
+  ysd[51:75] <- 5L     # pixel group 3 (age 30), in the zone: offset 30
+  px <- inventoryPixels(toyInventory(ysd = ysd), L$pixelGroupMap, 2011)
+  off <- inventoryYoungOffset(toyInventory(ysd = ysd), px, 10L,
+                              inShareZone = seq_len(100) %in% 51:100, maxBelowAge = 20)
+  expect_identical(which(off > 0), 51:75)
+  expect_identical(unique(off[51:75]), 30L)
 })

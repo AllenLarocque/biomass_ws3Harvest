@@ -98,11 +98,12 @@ def _toy_schedule(fm):
                          'area': float(area), 'period': int(period)})
     return rows
 
-def _toy_young(fm, zone, below):
-    # area of the zone younger than `below` in each period, after that period's actions
+def _toy_young(fm, zone, below, yc=False):
+    # area of the zone younger than `below` in each period, after that period's actions, by AGE
+    # ONLY: young-clock offsets ('B~70') are dropped from the zone value, not applied to the ages
     out = {}
     for t in fm.periods:
-        out[t] = sum(a for dtk, dt in fm.dtypes.items() if zone in dtk[1].split('+')
+        out[t] = sum(a for dtk, dt in fm.dtypes.items() if zone in _w3c_split(dtk[1], yc)[0]
                      for age, a in dt._areas[t].items() if age < below)
     return [{'period': int(t), 'young': float(v)} for t, v in out.items()]
 "
@@ -119,7 +120,8 @@ toySolve <- function(rules, stands = toyStands(), minHarvestAge = 30L, youngZone
   fm <- main$`_toy_build`(file.path(tempdir(), "ws3toy"), as.list(st$dev), as.list(st$zoneCombo),
                          as.list(as.integer(st$age)), as.list(st$area_ha),
                          as.integer(minHarvestAge), 3L, 10L)
-  cons <- ws3AddConstraintRules(fm, rules, zoneAreas = zoneAreas, period = period, minHarvestAge = minHarvestAge)
+  cons <- ws3AddConstraintRules(fm, rules, zoneAreas = zoneAreas, period = period, minHarvestAge = minHarvestAge,
+                                youngClock = "youngOffset" %in% names(stands))
   fm$compile_actions()
   fm$reset()
   ws3opt <- reticulate::import("ws3.opt")
@@ -138,7 +140,8 @@ toySolve <- function(rules, stands = toyStands(), minHarvestAge = 30L, youngZone
                       recourse_enabled = FALSE, compile_c_ycomps = TRUE)
     rows <- reticulate::py_to_r(main$`_toy_schedule`(fm))
     if (length(rows)) schedule <- data.table::rbindlist(rows)
-    young <- data.table::rbindlist(reticulate::py_to_r(main$`_toy_young`(fm, youngZone, youngBelow)))
+    young <- data.table::rbindlist(reticulate::py_to_r(main$`_toy_young`(fm, youngZone, youngBelow,
+                                                                          "youngOffset" %in% names(stands))))
   }
   list(fm = fm, status = status, cons = cons, schedule = schedule, young = young)
 }

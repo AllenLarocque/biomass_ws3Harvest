@@ -101,7 +101,10 @@ defineModule(sim, list(
                           "column `yearsSinceDisturbance` (NA = none recorded), a pixel is young for",
                           "`maxShareBelowAge` (share rows and the over-the-limit check) by",
                           "min(age, yearsSinceDisturbance) until ws3 harvests it; its age (growth, yields,",
-                          "operability) stays the inventory's age. Zone layers must be 1 or NA; at most 30",
+                          "operability) stays the inventory's age. That young clock is in age classes of the",
+                          "period length, as ws3's ages (10-year periods: aged 34, disturbed 7 years ago:",
+                          "young clock 0); zone names may then not contain '~'.",
+                          "Zone layers must be 1 or NA; at most 30",
                           "zone layers (rule zones, plus the THLB with `useThlb`).",
                           "`harvestConstraints` (read only then) is list(zones, rules): `zones` a",
                           "SpatRaster on the grid of pixelGroupMap, one named layer per zone (1 inside,",
@@ -360,8 +363,16 @@ del _fm, _ws3fm_init
     ## min(age, yearsSinceDisturbance): its young-clock offset goes into its zone theme value
     youngOffset <- NULL
     if (isTRUE(P(sim)$useStandInventory) && "yearsSinceDisturbance" %in% names(sim$standInventory) &&
-        any(zoneRules$type == "maxShareBelowAge"))
-      youngOffset <- inventoryYoungOffset(sim$standInventory, px, P(sim)$ws3PeriodLength)
+        any(zoneRules$type == "maxShareBelowAge")) {
+      share <- zoneRules[type == "maxShareBelowAge"]
+      shareZones <- intersect(unique(share$zoneLayer), names(zoneIn$member))
+      inShare <- if (length(shareZones))
+        rowSums(as.matrix(zoneIn$member[, shareZones, drop = FALSE])) > 0 else
+        rep(FALSE, nrow(zoneIn$member))
+      youngOffset <- inventoryYoungOffset(sim$standInventory, px, P(sim)$ws3PeriodLength,
+                                          inShareZone = inShare,
+                                          maxBelowAge = max(as.numeric(share$belowAge)))
+    }
     split    <- zoneStands(stands, standMap, zoneIn$member, youngOffset = youngOffset)
     stands   <- split$stands
     standMap <- split$standMap
@@ -451,6 +462,7 @@ def _ws3_ensure_dtype(fm, dtkey):
   zoneCons <- NULL
   if (useZones) {
     zoneCons <- ws3AddConstraintRules(fm, zoneRules, minHarvestAge = P(sim)$ws3MinHarvestAge,
+                                      youngClock = !is.null(youngOffset),
                                       acode = "clearcut", zoneTheme = 4L)
     ## cut cells with no stand are never harvested (they have no cohorts)
     if (isTRUE(P(sim)$useHarvestConstraints))
