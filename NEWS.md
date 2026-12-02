@@ -20,11 +20,11 @@
 | ws3 needed for init | yes | no (needed at the first `ws3Plan`) |
 | Python objects in the simList after init | `.ws3fm` | none |
 | Declared inputs | 7 | 11 (the four optional ones again) |
-| Init order with `spades.allowInitDuringSimInit = TRUE` | after Biomass_core and biomass_yieldTablesWS3 | may run during `simInit()`, before them |
+| Init order with LandR modules | after Biomass_core and biomass_yieldTablesWS3 | may come before biomass_yieldTablesWS3 (SpaDES load order), and runs during `simInit()` with `spades.allowInitDuringSimInit = TRUE` |
 | Plans, cuts, schedules | unchanged | unchanged |
 
-Projects that cache other modules' inits with `spades.allowInitDuringSimInit = TRUE` may see those
-caches missed once, since the init order (and so the simList those inits see) can change.
+Projects that cache other modules' inits may see those caches missed once, since the init order
+(and so the simList those inits see) can change.
 
 ## New parameters (defaults keep the previous behaviour)
 
