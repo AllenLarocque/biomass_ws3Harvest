@@ -296,14 +296,15 @@ test_that("with the inventory, stand areas are true areas: the mean true cell ar
 
 ## ── module (needs ws3) ──────────────────────────────────────────────────────
 
-test_that("useStandInventory is declared, FALSE by default, and describes standInventory", {
+test_that("useStandInventory is declared, FALSE by default, and standInventory is an input", {
   skip_if_not_installed("SpaDES.core")
   md <- SpaDES.core::moduleMetadata(module = "biomass_ws3Harvest", path = bwhModulePath())
   prm <- md$parameters
   expect_identical(prm$default[[match("useStandInventory", prm$paramName)]], FALSE)
   expect_match(prm$paramDesc[[match("useStandInventory", prm$paramName)]], "`standInventory`")
-  ## read but not declared, so the init order at the defaults is unchanged (test-initOrder.R)
-  expect_false("standInventory" %in% md$inputObjects$objectName)
+  inp <- md$inputObjects
+  expect_true("standInventory" %in% inp$objectName)
+  expect_match(inp$desc[match("standInventory", inp$objectName)], "^Optional.*`useStandInventory`")
 })
 
 test_that("defaults unchanged: an inventory is ignored unless useStandInventory is TRUE", {

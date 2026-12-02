@@ -168,7 +168,7 @@ test_that("addCutStands() adds the cut cells with no stand, one stand per cut ye
 
 ## ── module (needs ws3) ──────────────────────────────────────────────────────
 
-test_that("the new parameters are declared, FALSE by default, and describe thlb and harvestConstraints", {
+test_that("the new parameters are declared, FALSE by default, and thlb and harvestConstraints are inputs", {
   skip_if_not_installed("SpaDES.core")
   md <- SpaDES.core::moduleMetadata(module = "biomass_ws3Harvest", path = bwhModulePath())
   prm <- md$parameters
@@ -176,8 +176,10 @@ test_that("the new parameters are declared, FALSE by default, and describe thlb 
     expect_identical(prm$default[[match(p, prm$paramName)]], FALSE, label = p)
   expect_match(prm$paramDesc[[match("useThlb", prm$paramName)]], "`thlb`")
   expect_match(prm$paramDesc[[match("useHarvestConstraints", prm$paramName)]], "`harvestConstraints`")
-  ## read but not declared, so the init order at the defaults is unchanged (test-initOrder.R)
-  expect_false(any(c("thlb", "harvestConstraints") %in% md$inputObjects$objectName))
+  inp <- md$inputObjects
+  expect_true(all(c("thlb", "harvestConstraints") %in% inp$objectName))
+  expect_match(inp$desc[match("thlb", inp$objectName)], "^Optional.*`useThlb`")
+  expect_match(inp$desc[match("harvestConstraints", inp$objectName)], "^Optional.*`useHarvestConstraints`")
 })
 
 test_that("defaults unchanged: thlb and harvestConstraints are ignored unless asked for", {
