@@ -11,7 +11,7 @@ defineModule(sim, list(
   citation    = list(),
   documentation = list(),
   reqdPkgs    = list("data.table", "terra", "reticulate",
-                     "AllenLarocque/disturbanceTable@a38702bde0351b4797d037264fa85957de2a4647 (>= 0.1.0)"),
+                     "AllenLarocque/disturbanceTable@1c7e598250e005df4d21762e9a79dccfc18b04e6 (>= 0.2.0)"),
   parameters  = bindrows(
     defineParameter("ws3Horizon",       "integer", 10L,   1L, 50L,
                     "Number of WS3 planning periods"),

@@ -11,11 +11,11 @@ Imports:
     data.table,
     terra,
     reticulate,
-    disturbanceTable (>= 0.1.0)
+    disturbanceTable (>= 0.2.0)
 Suggests:
     testthat (>= 3.0.0),
     withr,
     SpaDES.core
 Remotes:
-    AllenLarocque/disturbanceTable@a38702bde0351b4797d037264fa85957de2a4647
+    AllenLarocque/disturbanceTable@1c7e598250e005df4d21762e9a79dccfc18b04e6
 Config/testthat/edition: 3
