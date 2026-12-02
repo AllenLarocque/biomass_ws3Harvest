@@ -24,6 +24,7 @@ test_that("ws3ZoneThemes refuses zone names that cannot be decoded", {
   st <- data.table(pixelIndex = 1L)
   expect_error(ws3ZoneThemes(st, zones = data.table(`a+b` = TRUE)), "\\+")
   expect_error(ws3ZoneThemes(st, zones = data.table(none = TRUE)), "none")
+  expect_identical(ws3ZoneThemes(st, zones = data.table(`a~b` = TRUE))$zoneCombo, "a~b")   # '~' is allowed
 })
 
 # ── the four rule types on the toy model ──────────────────────────────────────
@@ -175,4 +176,95 @@ test_that("zoneAreas without a share-rule zone stops with a clear message", {
   skip_if_no_ws3_105()
   rules <- toyRules(list(zoneLayer = "B", type = "maxShareBelowAge", maxShare = 0.25, belowAge = 20))
   expect_error(toySolve(rules, zoneAreas = c(A = 300)), "zoneAreas has no area for share-rule zone\\(s\\): B")
+})
+
+# ── young clock: stands younger by time since disturbance than by age ─────────
+
+test_that("ws3YoungTheme appends a positive offset to the zone combination; ws3ComboZones reads the zones", {
+  expect_identical(ws3YoungTheme(c("A", "A+B", "none", "B"), c(0L, 30L, 10L, NA)),
+                   c("A", "A+B~30", "none~10", "B"))
+  expect_identical(ws3YoungTheme(character(0), integer(0)), character(0))
+  expect_identical(ws3ComboZones(c("A", "A+B~30", "none~10"), youngClock = TRUE),
+                   list("A", c("A", "B"), character(0)))
+  ## without the young clock, '~' is part of the zone name
+  expect_identical(ws3ComboZones(c("riparian~east+B", "z~5")), list(c("riparian~east", "B"), "z~5"))
+})
+
+test_that("youngClockOffset: age class minus the age class of min(age, years since disturbance)", {
+  ## cohort age 30, disturbed 5 years ago: young clock 0, offset 30 (10-year classes)
+  expect_identical(youngClockOffset(c(30, 30, 30, 30, 45, 0), c(5L, NA, 30L, 200L, 15L, 0L), 10L),
+                   c(30L, 0L, 0L, 0L, 30L, 0L))
+  expect_identical(youngClockOffset(c(30, 30), c(5L, 25L), 5L), c(25L, 5L))
+  expect_error(youngClockOffset(30, -1L, 10L), "negative")
+})
+
+test_that("a stand aged 70 with a young clock of 0 counts as young in the over-limit check", {
+  skip_if_no_ws3_105()
+  rules <- toyRules(list(zoneLayer = "B", type = "maxShareBelowAge", maxShare = 0.25, belowAge = 20))
+  ctrl <- toySolve(rules)
+  expect_equal(ws3ZonesOverLimit(ctrl$fm, rules, 1L), character(0))   # by age, B is not over
+  st <- toyStands()
+  st[, youngOffset := 0L][standID == 3L, youngOffset := 70L]   # stand 3 (B, age 70): disturbed < 10 years ago
+  expect_message(res <- toySolve(rules, stands = st), "zone B is over its young-area limit.*1, 2")
+  expect_equal(ws3ZonesOverLimit(res$fm, rules, 1L, youngClock = TRUE), "B")       # 100 of B's 300 ha young
+  expect_equal(ws3ZonesOverLimit(res$fm, rules, 2L, youngClock = TRUE), "B")       # young clock 10
+  expect_equal(ws3ZonesOverLimit(res$fm, rules, 3L, youngClock = TRUE), character(0))
+  expect_equal(ws3ZoneAreas(res$fm, "B", youngClock = TRUE), c(B = 300))
+  ## growth keeps the age: the stand's development type holds its area at age 70
+  a70 <- reticulate::py_eval("lambda fm: float(fm.dt(('d3', 'B~70'))._areas[0].get(70, 0.))")(res$fm)
+  expect_equal(reticulate::py_to_r(a70), 100)
+  expect_equal(res$status, "optimal")
+  expect_equal(zoneHarvest(res$schedule, "B")[1:2], c(0, 0))
+})
+
+test_that("a share row counts a stand young by its young clock", {
+  skip_if_no_ws3_105()
+  ## stand 7: B only, aged 20 (not operable before period 2, as minHarvestAge is 30); B: 350 ha
+  st <- rbind(toyStands(), data.table(standID = 7L, dev = "d1", age = 20L, area_ha = 50,
+                                      A = FALSE, B = TRUE))
+  rules <- toyRules(list(zoneLayer = "B", type = "maxShareBelowAge", maxShare = 0.25, belowAge = 20))
+  ctrl <- toySolve(rules, stands = st)
+  st[, youngOffset := 0L][standID == 7L, youngOffset := 20L]   # young clock 0 (by age it is not young)
+  res <- toySolve(rules, stands = st)
+  expect_equal(res$status, "optimal")
+  expect_equal(ws3ZonesOverLimit(res$fm, rules, 1L, youngClock = TRUE), character(0))   # 50 of 350 ha: not over
+  hB <- zoneHarvest(res$schedule, "B")
+  expect_gt(zoneHarvest(ctrl$schedule, "B")[1], 0.25 * 350 - 50 + 1e-6)   # the control cuts more
+  expect_lte(hB[1], 0.25 * 350 - 50 + 1e-6)   # stand 7 takes 50 ha of the limit in period 1
+})
+
+test_that("the young clock offset no longer applies once the path has a harvest", {
+  skip_if_no_ws3_105()
+  main <- .ws3ConstraintsPy()
+  reticulate::py_run_string("
+class _FakeNode:
+    def __init__(self, d): self._d = d
+    def data(self): return self._d
+class _FakeFm:
+    def is_harvest(self, acode): return acode == 'clearcut'
+def _fake_path(acodes, ages, dtk):
+    return [_FakeNode({'acode': a, '_age': g, '_dtk': dtk, 'period': t + 1, 'area': 1.0})
+            for t, (a, g) in enumerate(zip(acodes, ages))]
+")
+  fake <- reticulate::import_main(convert = FALSE)
+  young <- function(acodes, ages, combo) reticulate::py_to_r(main$`_w3c_young`(
+    fake$`_FakeFm`(), fake$`_fake_path`(as.list(acodes), as.list(as.integer(ages)),
+                                        reticulate::tuple("d1", combo)),
+    ti = 1L, combos = list(combo), below = 20, yc = TRUE))
+  ## age 50, 60, 70 with offset 40: young clock 10, 20, 30: young in period 1 only
+  expect_identical(sort(as.integer(names(young(rep("null", 3), c(50, 60, 70), "B~40")))), 1L)
+  ## cut in period 1 (age 0 after it), then 10, 20: young in periods 1 and 2, as with no offset
+  expect_identical(sort(as.integer(names(young(c("clearcut", "null", "null"), c(0, 10, 20), "B~40")))), 1:2)
+  expect_identical(sort(as.integer(names(young(c("clearcut", "null", "null"), c(0, 10, 20), "B")))), 1:2)
+})
+
+test_that("without youngClock, a zone named with '~' and digits is a plain zone, not an offset", {
+  skip_if_no_ws3_105()
+  st <- toyStands()
+  names(st)[names(st) == "B"] <- "B~70"
+  rules <- toyRules(list(zoneLayer = "B~70", type = "maxShareBelowAge", maxShare = 0.25, belowAge = 20))
+  res <- toySolve(rules, stands = st, youngZone = "B~70")
+  expect_equal(res$status, "optimal")
+  expect_equal(ws3ZoneAreas(res$fm, "B~70"), c(`B~70` = 300))
+  expect_equal(ws3ZonesOverLimit(res$fm, rules, 1L), character(0))   # read as an offset, it would be over
 })

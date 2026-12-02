@@ -1,5 +1,25 @@
 # biomass_ws3Harvest (development version)
 
+## Young area by time since disturbance
+
+* With `useStandInventory` and `useHarvestConstraints`, when `standInventory` has a
+  `yearsSinceDisturbance` column, `maxShareBelowAge` counts a pixel as young by
+  `min(age, yearsSinceDisturbance)` (NA: the age), in the share rows and in the check for zones over
+  their limit, until ws3 harvests it. Growth, yields and operability keep the inventory's age.
+* In the ws3 model, the zone theme value then carries a young-clock offset (`"A~30"`), and stands
+  are split by it, only where the offset can matter (in a share-rule zone, and young clock below the
+  largest `belowAge`). The young clock is in age classes of the period length, as ws3's ages are
+  (10-year periods: aged 34, disturbed 7 years ago: young clock 0).
+* Only while this is active may zone names not contain `~`; otherwise they may, as before.
+
+| Behaviour | Before | Now |
+|---|---|---|
+| Inventory without `yearsSinceDisturbance`, or no `maxShareBelowAge` rule | | unchanged |
+| Pixel aged 30, disturbed 5 years ago, `belowAge` 20 | not young | young |
+| `yearsSinceDisturbance` NA or not below the age | | the age, as before |
+| Default parameters | | unchanged |
+| Zone names containing `~` | allowed | allowed, except with the column and a `maxShareBelowAge` rule |
+
 ## The ws3 model is built at the first plan; the optional inputs are declared
 
 * The init builds nothing: it checks the parameters and schedules the `ws3Plan` and `harvest` events.

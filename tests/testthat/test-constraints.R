@@ -72,6 +72,9 @@ test_that("harvestConstraints is checked lightly, by column name, as simpleHarve
     expect_error(readHarvestConstraints(bad, tmpl), "harvestConstraints: zone name\\(s\\) .* cannot be used",
                  label = nm)
   }
+  ## '~' is allowed in zone names (it is refused only with the young clock, in zoneStands())
+  ok <- hc; names(ok$zones)[1] <- "riparian~east"; ok$rules <- data.table::copy(hc$rules)[1, zoneLayer := "riparian~east"]
+  expect_true("riparian~east" %in% names(readHarvestConstraints(ok, tmpl)$zones))
   ## zone layers hold 1 and NA only, so every planner reads the same membership
   for (v in c(0, 2, 0.5)) {
     vals <- terra::values(hc$zones); vals[30, "B"] <- v
@@ -125,6 +128,12 @@ test_that("zoneStands() splits stands by zone combination, with new block IDs an
   out0 <- zoneStands(stands, L$pixelGroupMap, data.frame(row.names = 1:100))
   expect_identical(unique(out0$stands$zoneCombo), "none")
   expect_identical(out0$stands$pixelGroup, 1:4)
+  ## young-clock offsets split stands further and go into the combination value
+  off <- integer(100); off[51:55] <- 30L
+  out1 <- zoneStands(stands, L$pixelGroupMap, data.frame(row.names = 1:100), youngOffset = off)
+  expect_identical(out1$stands$zoneCombo, c("none", "none", "none~30", "none", "none"))
+  expect_identical(out1$stands$age, c(60L, 80L, 30L, 30L, 100L))
+  expect_identical(terra::values(out1$standMap, mat = FALSE)[c(51, 56)], c(3L, 4L))
 })
 
 test_that("recordCuts() keeps each cell's last cut year", {
@@ -458,4 +467,129 @@ test_that("useThlb with a THLB of NA everywhere: the run finishes, cutting nothi
   expect_identical(length(cutCells(run, 2011:2021)), 0L)
   expect_identical(run$warnings, character())
   expect_identical(run$sim$cohortData, toyLandscape()$cohortData)
+})
+
+## ── young clock: yearsSinceDisturbance in the inventory (needs ws3) ──────────
+
+## the toy landscape's inventory for `year` (each pixel group a stand, one cohort each), with
+## yearsSinceDisturbance when `ysd` is given (one value per cell, or one for all)
+toyInventory <- function(L = toyLandscape(), year = 2011L, ysd = NULL) {
+  pg <- terra::values(L$pixelGroupMap, mat = FALSE)
+  i <- match(pg, L$cohortData$pixelGroup)
+  inv <- data.table(pixelIndex = seq_along(pg), standID = as.integer(pg), year = as.integer(year),
+                    age = as.numeric(L$cohortData$age[i]), leadingSpecies = L$cohortData$speciesCode[i])
+  if (!is.null(ysd)) inv[, yearsSinceDisturbance := as.integer(ysd)]
+  inv[]
+}
+shareRule <- function(zone = 51:100) toyConstraints(list(z = zone), list(zoneLayer = "z", type = "maxShareBelowAge",
+                                                                         maxShare = 0.2, belowAge = 20))
+invRun <- function(inv, hc = shareRule(), end = 2020)
+  toyRun(list(useStandInventory = TRUE, useHarvestConstraints = TRUE), end = end,
+         objects = list(standInventory = inv, harvestConstraints = hc))
+
+test_that("a pixel aged 30 but disturbed 5 years ago is young for belowAge 20: the zone is over its limit", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  zone <- 51:100
+  ref <- invRun(toyInventory())                                   # by age, the zone is not over
+  expect_gt(sum(cutCells(ref) %in% zone), 0)
+  ysd <- rep(NA_integer_, 100); ysd[51:75] <- 5L                   # pixel group 3 (age 30): 50 % of the zone
+  run <- invRun(toyInventory(ysd = ysd))
+  expect_false(any(cutCells(run) %in% zone))
+  expect_gt(length(cutCells(run)), 0)                             # harvest goes on elsewhere
+  expect_true(any(grepl("zone z is over its young-area limit with no harvest in period\\(s\\) 1", run$messages)))
+  ## growth keeps the cohort age: the young pixels' development type holds them at age 30
+  ages <- reticulate::py_to_r(reticulate::py_eval(paste(
+    "lambda fm: sorted(set(a for k, dt in fm.dtypes.items() if k[3] == 'z~30'",
+    "for a, v in dt._areas[0].items() if v > 0))"))(run$sim$.ws3fm))
+  expect_identical(as.integer(unlist(ages)), 30L)
+})
+
+test_that("a share row counts the pixels young by time since disturbance", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  zone <- 51:100
+  age <- L$cohortData$age[terra::values(L$pixelGroupMap, mat = FALSE)]
+  ref <- invRun(toyInventory())
+  ysd <- rep(NA_integer_, 100); ysd[51:55] <- 5L                   # 10 % of the zone young at the start
+  run <- invRun(toyInventory(ysd = ysd))
+  youngAge <- pmin(age, ifelse(is.na(ysd), age, ysd))
+  share <- yearlyYoungShare(run, zone, 20, youngAge, L$pixelGroupMap)
+  expect_true(all(share <= 0.2 + 1e-6), info = paste(round(share, 4), collapse = " "))
+  expect_gt(sum(cutCells(run) %in% zone), 0)
+  expect_lt(sum(cutCells(run) %in% zone), sum(cutCells(ref) %in% zone))
+})
+
+test_that("NA or long-ago yearsSinceDisturbance falls back to age: the same plan as without the column", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  ref <- invRun(toyInventory())
+  for (ysd in list(NA_integer_, 500L, c(rep(NA_integer_, 50), rep(500L, 50)))) {
+    run <- invRun(toyInventory(ysd = ysd))
+    expect_identical(run$cuts, ref$cuts)
+    expect_identical(run$sim$ws3HarvestSchedule$period, ref$sim$ws3HarvestSchedule$period)
+    expect_equal(run$sim$ws3HarvestSchedule$vol_harvested, ref$sim$ws3HarvestSchedule$vol_harvested,
+                 tolerance = 1e-6)
+  }
+})
+
+test_that("yearsSinceDisturbance is not used without a maxShareBelowAge rule", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  hc <- toyConstraints(list(z = 51:100), list(zoneLayer = "z", type = "minAge", minAge = 40))
+  ysd <- rep(NA_integer_, 100); ysd[51:75] <- 5L
+  ref <- invRun(toyInventory(), hc = hc)
+  run <- invRun(toyInventory(ysd = ysd), hc = hc)
+  expect_identical(run$cuts, ref$cuts)
+  combos <- reticulate::py_to_r(reticulate::py_eval("lambda fm: sorted(set(k[3] for k in fm.dtypes))")(run$sim$.ws3fm))
+  expect_false(any(grepl("~", unlist(combos), fixed = TRUE)))
+})
+
+test_that("a negative yearsSinceDisturbance stops", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  expect_error(invRun(toyInventory(ysd = -1L), end = 2011), "yearsSinceDisturbance.*negative")
+})
+
+test_that("a zone named with '~' works unless the young clock is active, where it stops", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  zone <- 51:100
+  hc <- shareRule(zone); hcT <- toyConstraints(list(`riparian~east` = zone),
+    list(zoneLayer = "riparian~east", type = "maxShareBelowAge", maxShare = 0.2, belowAge = 20))
+  ## inactive: no yearsSinceDisturbance column, or no inventory; the same plan as a plain name
+  expect_identical(invRun(toyInventory(), hc = hcT)$cuts, invRun(toyInventory(), hc = hc)$cuts)
+  plain <- toyRun(list(useHarvestConstraints = TRUE), end = 2020, objects = list(harvestConstraints = hc))
+  tilde <- toyRun(list(useHarvestConstraints = TRUE), end = 2020, objects = list(harvestConstraints = hcT))
+  expect_identical(tilde$cuts, plain$cuts)
+  ## active: the column and a share rule
+  ysd <- rep(NA_integer_, 100); ysd[51:55] <- 5L
+  expect_error(invRun(toyInventory(ysd = ysd), hc = hcT, end = 2011), "riparian~east.*young-clock")
+})
+
+test_that("pixels outside share zones, or old by their young clock, get no offset and no extra development type", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  ysd <- rep(NA_integer_, 100)
+  ysd[1:25] <- 5L      # pixel group 1 (age 60): outside the share zone 51-100
+  ysd[76:100] <- 50L   # pixel group 4 (age 100): young clock 50 >= belowAge 20
+  ref <- invRun(toyInventory())
+  run <- invRun(toyInventory(ysd = ysd))
+  expect_identical(run$cuts, ref$cuts)
+  nd <- reticulate::py_eval("lambda fm: sorted(k[3] for k, dt in fm.dtypes.items() if sum(dt._areas[0].values()) > 0)")
+  expect_identical(reticulate::py_to_r(nd(run$sim$.ws3fm)), reticulate::py_to_r(nd(ref$sim$.ws3fm)))
+  expect_false(any(grepl("~", unlist(reticulate::py_to_r(nd(run$sim$.ws3fm))), fixed = TRUE)))
+  ## inventoryYoungOffset() itself
+  L <- toyLandscape()
+  px <- inventoryPixels(toyInventory(ysd = ysd), L$pixelGroupMap, 2011)
+  off <- inventoryYoungOffset(toyInventory(ysd = ysd), px, 10L,
+                              inShareZone = seq_len(100) %in% 51:100, maxBelowAge = 20)
+  expect_identical(off, integer(100))
+  ysd[51:75] <- 5L     # pixel group 3 (age 30), in the zone: offset 30
+  px <- inventoryPixels(toyInventory(ysd = ysd), L$pixelGroupMap, 2011)
+  off <- inventoryYoungOffset(toyInventory(ysd = ysd), px, 10L,
+                              inShareZone = seq_len(100) %in% 51:100, maxBelowAge = 20)
+  expect_identical(which(off > 0), 51:75)
+  expect_identical(unique(off[51:75]), 30L)
 })

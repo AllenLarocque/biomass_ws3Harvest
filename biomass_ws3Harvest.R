@@ -66,7 +66,8 @@ defineModule(sim, list(
                           "allocation alike; FALSE keeps ws3's (x resolution)^2 per cell.",
                           "`standInventory` (a data.table, read only then): one row per forested pixel",
                           "for one year: pixelIndex, standID, year, age, leadingSpecies (other columns,",
-                          "e.g. stratum, curveID and volume, are not used)")),
+                          "e.g. stratum, curveID and volume, are not used, except yearsSinceDisturbance:",
+                          "see `useHarvestConstraints`)")),
     defineParameter("useThlb", "logical", FALSE, NA, NA,
                     paste("If TRUE, `ws3Plan` reads `thlb`: only cells where it is 1 can be harvested",
                           "(NA, 0 and fractions below 1 are outside the timber harvesting land base).",
@@ -96,7 +97,14 @@ defineModule(sim, list(
                           "rows) and the year: a cut cell with no stand at a later plan (no cohorts, or",
                           "no inventory row) enters the model in its zones as a never-harvested stand",
                           "aged the years since the cut, so it counts in the zone areas, the young",
-                          "areas and the over-the-limit check. Zone layers must be 1 or NA; at most 30",
+                          "areas and the over-the-limit check. With `useStandInventory` and an inventory",
+                          "column `yearsSinceDisturbance` (NA = none recorded), a pixel is young for",
+                          "`maxShareBelowAge` (share rows and the over-the-limit check) by",
+                          "min(age, yearsSinceDisturbance) until ws3 harvests it; its age (growth, yields,",
+                          "operability) stays the inventory's age. That young clock is in age classes of the",
+                          "period length, as ws3's ages (10-year periods: aged 34, disturbed 7 years ago:",
+                          "young clock 0); zone names may then not contain '~'.",
+                          "Zone layers must be 1 or NA; at most 30",
                           "zone layers (rule zones, plus the THLB with `useThlb`).",
                           "`harvestConstraints` (read only then) is list(zones, rules): `zones` a",
                           "SpatRaster on the grid of pixelGroupMap, one named layer per zone (1 inside,",
@@ -129,7 +137,9 @@ defineModule(sim, list(
     expectsInput("standInventory",   "data.table",
                  paste("Optional; used only when `useStandInventory` is TRUE. One row per forested",
                        "pixel for one year: pixelIndex, standID, year, age, leadingSpecies (other",
-                       "columns, e.g. stratum, curveID and volume, are not used)"), NA),
+                       "columns, e.g. stratum, curveID and volume, are not used). An optional",
+                       "yearsSinceDisturbance column is used for `maxShareBelowAge` rules (see",
+                       "`useHarvestConstraints`)"), NA),
     expectsInput("thlb",             "SpatRaster",
                  paste("Optional; used only when `useThlb` is TRUE. Timber harvesting land base, on",
                        "the grid of pixelGroupMap: 1 inside (operable), NA outside"), NA),
@@ -349,7 +359,21 @@ del _fm, _ws3fm_init
   if (useZones) {
     zoneIn <- .ws3ZoneInputs(sim)
     zoneRules <- zoneIn$rules
-    split    <- zoneStands(stands, standMap, zoneIn$member)
+    ## with the inventory's yearsSinceDisturbance and a share rule, a pixel is young by
+    ## min(age, yearsSinceDisturbance): its young-clock offset goes into its zone theme value
+    youngOffset <- NULL
+    if (isTRUE(P(sim)$useStandInventory) && "yearsSinceDisturbance" %in% names(sim$standInventory) &&
+        any(zoneRules$type == "maxShareBelowAge")) {
+      share <- zoneRules[type == "maxShareBelowAge"]
+      shareZones <- intersect(unique(share$zoneLayer), names(zoneIn$member))
+      inShare <- if (length(shareZones))
+        rowSums(as.matrix(zoneIn$member[, shareZones, drop = FALSE])) > 0 else
+        rep(FALSE, nrow(zoneIn$member))
+      youngOffset <- inventoryYoungOffset(sim$standInventory, px, P(sim)$ws3PeriodLength,
+                                          inShareZone = inShare,
+                                          maxBelowAge = max(as.numeric(share$belowAge)))
+    }
+    split    <- zoneStands(stands, standMap, zoneIn$member, youngOffset = youngOffset)
     stands   <- split$stands
     standMap <- split$standMap
   }
@@ -438,6 +462,7 @@ def _ws3_ensure_dtype(fm, dtkey):
   zoneCons <- NULL
   if (useZones) {
     zoneCons <- ws3AddConstraintRules(fm, zoneRules, minHarvestAge = P(sim)$ws3MinHarvestAge,
+                                      youngClock = !is.null(youngOffset),
                                       acode = "clearcut", zoneTheme = 4L)
     ## cut cells with no stand are never harvested (they have no cohorts)
     if (isTRUE(P(sim)$useHarvestConstraints))

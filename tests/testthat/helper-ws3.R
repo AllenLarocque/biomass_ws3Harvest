@@ -98,11 +98,12 @@ def _toy_schedule(fm):
                          'area': float(area), 'period': int(period)})
     return rows
 
-def _toy_young(fm, zone, below):
-    # area of the zone younger than `below` in each period, after that period's actions
+def _toy_young(fm, zone, below, yc=False):
+    # area of the zone younger than `below` in each period, after that period's actions, by AGE
+    # ONLY: young-clock offsets ('B~70') are dropped from the zone value, not applied to the ages
     out = {}
     for t in fm.periods:
-        out[t] = sum(a for dtk, dt in fm.dtypes.items() if zone in dtk[1].split('+')
+        out[t] = sum(a for dtk, dt in fm.dtypes.items() if zone in _w3c_split(dtk[1], yc)[0]
                      for age, a in dt._areas[t].items() if age < below)
     return [{'period': int(t), 'young': float(v)} for t, v in out.items()]
 "
@@ -112,12 +113,15 @@ toySolve <- function(rules, stands = toyStands(), minHarvestAge = 30L, youngZone
                      youngBelow = 20, period = NULL, zoneAreas = NULL) {
   reticulate::py_run_string(.toyPython)
   main <- reticulate::import_main(convert = FALSE)
-  zoneCols <- setdiff(names(stands), c("standID", "dev", "age", "area_ha"))
+  zoneCols <- setdiff(names(stands), c("standID", "dev", "age", "area_ha", "youngOffset"))
   st <- ws3ZoneThemes(stands, zones = stands[, ..zoneCols])
+  if ("youngOffset" %in% names(st))   # each stand's young-clock offset in its zone theme value
+    st[, zoneCombo := ws3YoungTheme(zoneCombo, youngOffset)]
   fm <- main$`_toy_build`(file.path(tempdir(), "ws3toy"), as.list(st$dev), as.list(st$zoneCombo),
                          as.list(as.integer(st$age)), as.list(st$area_ha),
                          as.integer(minHarvestAge), 3L, 10L)
-  cons <- ws3AddConstraintRules(fm, rules, zoneAreas = zoneAreas, period = period, minHarvestAge = minHarvestAge)
+  cons <- ws3AddConstraintRules(fm, rules, zoneAreas = zoneAreas, period = period, minHarvestAge = minHarvestAge,
+                                youngClock = "youngOffset" %in% names(stands))
   fm$compile_actions()
   fm$reset()
   ws3opt <- reticulate::import("ws3.opt")
@@ -136,13 +140,15 @@ toySolve <- function(rules, stands = toyStands(), minHarvestAge = 30L, youngZone
                       recourse_enabled = FALSE, compile_c_ycomps = TRUE)
     rows <- reticulate::py_to_r(main$`_toy_schedule`(fm))
     if (length(rows)) schedule <- data.table::rbindlist(rows)
-    young <- data.table::rbindlist(reticulate::py_to_r(main$`_toy_young`(fm, youngZone, youngBelow)))
+    young <- data.table::rbindlist(reticulate::py_to_r(main$`_toy_young`(fm, youngZone, youngBelow,
+                                                                          "youngOffset" %in% names(stands))))
   }
   list(fm = fm, status = status, cons = cons, schedule = schedule, young = young)
 }
 
 ## harvested area of the stands in `zone` (by zone combination), per period 1..3
 zoneHarvest <- function(schedule, zone) {
-  inZone <- vapply(strsplit(schedule$zoneCombo, "+", fixed = TRUE), function(z) zone %in% z, logical(1))
+  inZone <- vapply(strsplit(sub("~.*$", "", schedule$zoneCombo), "+", fixed = TRUE),
+                   function(z) zone %in% z, logical(1))
   vapply(1:3, function(t) sum(schedule$area[inZone & schedule$period == t]), numeric(1))
 }

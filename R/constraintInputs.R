@@ -125,17 +125,28 @@ zoneMembership <- function(template, zones = NULL, operable = NULL) {
 #             as dominantCohort() does), the stand's ID in `pixelGroup`
 #   standMap  SpatRaster of stand IDs (NA or 0 where there is no stand)
 #   member    zoneMembership() result for the cells of standMap
+#   youngOffset  NULL, or an integer per cell of standMap: the young-clock offset (youngClockOffset())
+#             appended to the cell's combination (ws3YoungTheme()), so stands are split by it too.
+#             Zone names may then not contain "~" (it marks the offset)
 #
 # Returns list(stands, standMap, standLookup): one stand row per stand and zone combination present
 # in its cells, with the combination in `zoneCombo` ("A", "A+B", ..., or "none") and a new block ID
 # 1..n in `pixelGroup` (in stand order, then by each combination's first cell); a map of those block
 # IDs (NA elsewhere, including cells of stand IDs not in `stands`); and data.table(blockID, standID).
-zoneStands <- function(stands, standMap, member) {
+zoneStands <- function(stands, standMap, member, youngOffset = NULL) {
   st <- dominantCohort(stands)
   ids <- terra::values(standMap, mat = FALSE)
   cells <- which(!is.na(ids) & ids != 0 & ids %in% st$pixelGroup)
   combo <- if (ncol(member) == 0L) rep("none", length(cells)) else
     ws3ZoneThemes(data.table(cell = cells), member[cells, , drop = FALSE])$zoneCombo
+  if (!is.null(youngOffset)) {
+    tilde <- grep("~", names(member), fixed = TRUE, value = TRUE)
+    if (length(tilde))
+      stop("zone name(s) ", paste0("'", tilde, "'", collapse = ", "), " cannot be used with ",
+           "standInventory's yearsSinceDisturbance and a maxShareBelowAge rule: '~' marks the ",
+           "young-clock offset in the zone theme")
+    combo <- ws3YoungTheme(combo, youngOffset[cells])
+  }
   px <- data.table(cell = cells, standID = ids[cells], zoneCombo = combo)
   blocks <- px[, list(first = min(cell)), by = list(standID, zoneCombo)]
   blocks[, standOrder := match(standID, st$pixelGroup)]
