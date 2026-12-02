@@ -22,7 +22,9 @@
 
 ## The ws3 model is built at the first plan; the optional inputs are declared
 
-* The init builds nothing: it checks the parameters and schedules the `ws3Plan` and `harvest` events.
+* The init builds nothing: it checks that Python ws3 is available (`reticulate::py_module_available()`,
+  stopping with the import message if not, so a missing ws3 is still reported at init), checks the
+  parameters and schedules the `ws3Plan` and `harvest` events.
   The first `ws3Plan` imports Python ws3 and builds the ForestModel (`sim$.ws3fm`). Plans, cuts and
   schedules are unchanged.
 * `standInventory`, `thlb`, `harvestConstraints` and `appliedDisturbances` are declared in
@@ -36,8 +38,8 @@
 
 | Behaviour | Before | Now |
 |---|---|---|
-| What init does | imports ws3, builds the ForestModel, sources the R files | checks parameters, schedules events |
-| ws3 needed for init | yes | no (needed at the first `ws3Plan`) |
+| What init does | imports ws3, builds the ForestModel, sources the R files | checks ws3 is available and the parameters, schedules events |
+| Missing ws3 reported | at init | at init (same message) |
 | Python objects in the simList after init | `.ws3fm` | none |
 | Declared inputs | 7 | 11 (the four optional ones again) |
 | Init order with LandR modules | after Biomass_core and biomass_yieldTablesWS3 | may come before biomass_yieldTablesWS3 (SpaDES load order), and runs during `simInit()` with `spades.allowInitDuringSimInit = TRUE` |

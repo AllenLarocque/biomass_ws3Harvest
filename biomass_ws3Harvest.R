@@ -175,10 +175,11 @@ defineModule(sim, list(
 doEvent.biomass_ws3Harvest <- function(sim, eventTime, eventType) {
   switch(eventType,
     init = {
-      ## Only checks parameters and schedules events. It reads no other module's objects and builds
-      ## nothing in Python, so it may run before the other modules' inits (SpaDES runs it during
-      ## simInit with spades.allowInitDuringSimInit, as it has inputs no module creates). The ws3
-      ## model is built at the first ws3Plan (.ws3BuildModel()).
+      ## Only checks that Python ws3 is available, checks parameters and schedules events. It reads
+      ## no other module's objects and puts no Python object in the simList, so it may run before the
+      ## other modules' inits (SpaDES runs it during simInit with spades.allowInitDuringSimInit, as it
+      ## has inputs no module creates). The ws3 model is built at the first ws3Plan (.ws3BuildModel()).
+      .ws3CheckAvailable()   # every run plans with ws3: fail now, not at the first plan
       if (isTRUE(P(sim)$writeDisturbanceTable) && length(P(sim)$harvestPrescription) != 1L)
         stop("harvestPrescription must be a single string (or NA_character_)")
       prio <- c(P(sim)$planPriority, P(sim)$harvestPriority)
@@ -251,6 +252,19 @@ doEvent.biomass_ws3Harvest <- function(sim, eventTime, eventType) {
     }
   )
   invisible(sim)
+}
+
+## Stops, with the message .ws3BuildModel() gives when the import fails, if Python ws3 is not
+## available. Called by init, so a missing ws3 is reported before the other modules' inits and the
+## first plan run. Nothing is put in the simList.
+.ws3CheckAvailable <- function() {
+  ok <- tryCatch(isTRUE(reticulate::py_module_available("ws3")),
+                 error = function(e) structure(FALSE, msg = conditionMessage(e)))
+  if (!isTRUE(ok))
+    stop("biomass_ws3Harvest: cannot import Python 'ws3'. ",
+         "Run: pip install ws3\nOriginal error: ",
+         if (is.null(attr(ok, "msg"))) "Python module 'ws3' is not available" else attr(ok, "msg"))
+  invisible(TRUE)
 }
 
 ## Builds the ws3 ForestModel (sim$.ws3fm) in the Python session: an empty model with the period
