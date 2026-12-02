@@ -61,6 +61,7 @@ initRan <- function(sim) {
 for (allowEarly in c(FALSE, TRUE)) {
   test_that(paste0("allowInitDuringSimInit = ", allowEarly, ": simInit succeeds and init leaves no Python object"), {
     skip_if_not_installed("SpaDES.core")
+    skip_if_no_ws3()   # the init checks that ws3 is available
     withr::local_options(spades.useRequire = FALSE, spades.allowInitDuringSimInit = allowEarly)
     sim <- landrLikeSimInit(landrLikeModulePath())
     expect_s4_class(sim, "simList")
@@ -103,6 +104,35 @@ test_that("init builds no ws3 model, even with ws3 available", {
   sim <- bwhSimInit(params = list(biomass_ws3Harvest = list(useThlb = TRUE, useHarvestConstraints = TRUE)))
   sim <- suppressMessages(SpaDES.core::spades(sim, events = "init"))
   expect_identical(pythonObjects(sim), character(0))
+})
+
+test_that("init stops when Python ws3 is not available, with the import message", {
+  skip_if_not_installed("SpaDES.core")
+  sim <- bwhSimInit()
+  testthat::local_mocked_bindings(py_module_available = function(...) FALSE, .package = "reticulate")
+  expect_error(suppressMessages(SpaDES.core::spades(sim, events = "init")),
+               "biomass_ws3Harvest: cannot import Python 'ws3'. Run: pip install ws3", fixed = TRUE)
+})
+
+test_that("init stops when checking for ws3 errors, with the error in the message", {
+  skip_if_not_installed("SpaDES.core")
+  sim <- bwhSimInit()
+  testthat::local_mocked_bindings(py_module_available = function(...) stop("no Python found"),
+                                  .package = "reticulate")
+  expect_error(suppressMessages(SpaDES.core::spades(sim, events = "init")),
+               "cannot import Python 'ws3'.*no Python found")
+})
+
+test_that("the ws3 check at init imports nothing into the simList", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3()
+  sim <- bwhSimInit()
+  before <- ls(SpaDES.core::envir(sim), all.names = TRUE)
+  sim <- suppressMessages(SpaDES.core::spades(sim, events = "init"))
+  expect_identical(pythonObjects(sim), character(0))
+  expect_null(sim$.ws3fm)
+  after <- ls(SpaDES.core::envir(sim), all.names = TRUE)
+  expect_identical(setdiff(grep("^\\._", after, value = TRUE, invert = TRUE), before), character(0))  # ._*: SpaDES's own
 })
 
 test_that("the declared inputs: the earlier six, disturbanceTable, and the four optional ones", {

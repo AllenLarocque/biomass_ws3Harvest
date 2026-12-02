@@ -32,9 +32,9 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `harvestConstraints` | `list` | Optional; used only when `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
 | `appliedDisturbances` | `data.table` | Optional; used only when `writeDisturbanceTable = TRUE`: the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
 
-The four optional inputs are read at event time only. The init builds nothing: it checks the parameters
-and schedules the `ws3Plan` and `harvest` events, reads no other module's objects and creates no Python
-object. The ws3 model is built at the first `ws3Plan`.
+The four optional inputs are read at event time only. The init builds nothing: it checks that Python
+ws3 is available (stopping if not), checks the parameters and schedules the `ws3Plan` and `harvest`
+events, reads no other module's objects and puts no Python object in the simList. The ws3 model is built at the first `ws3Plan`.
 
 No LandR module creates these four, so SpaDES may run this module's init early: with
 `spades.allowInitDuringSimInit = TRUE` (SpaDES.core's default is `FALSE`) it runs during `simInit()`, and
