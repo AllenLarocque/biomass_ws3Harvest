@@ -1,5 +1,16 @@
 # biomass_ws3Harvest (development version)
 
+## Harvested-area target
+
+* New parameters `harvestAreaTarget` (`NA`, a no-op) and `harvestAreaTolerance` (`0`). With a
+  target (ha per year), every period of the plan harvests target x `ws3PeriodLength` ha (within the
+  tolerance band; equality at 0), as general constraints of ws3's `add_problem()` (`cgen_data`);
+  the objective is still the harvested volume, and the even-flow constraint is dropped (the area
+  target sets the flow). An infeasible target gives no harvest that period, with a warning, as any
+  non-optimal solve. Helpers `checkAreaTarget()` and `ws3AreaTargetRows()` (`R/harvestBridge.R`).
+* ws3's spatial allocation cuts whole cells and rounds each development type and age's yearly area
+  to whole cells, so the cells cut in a year can differ from the planned area.
+
 ## Young area by time since disturbance
 
 * With `useStandInventory` and `useHarvestConstraints`, when `standInventory` has a
