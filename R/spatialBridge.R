@@ -128,10 +128,13 @@ def _ws3_exact_age(fr):
 #   periodLength years per period
 #   cellArea     NULL (default), or the area in hectares ForestRaster counts per cell. NULL keeps
 #                ws3's own, (x resolution in m)^2; pass the area the LP inventory used per cell.
+#   seed         NULL (default): nothing is seeded. Otherwise one non-negative integer (the
+#                `pythonSeed` parameter): the random number generators are seeded from (seed,
+#                baseYear) with seedWs3Rngs() just before the allocation.
 #
 # Returns the ws3.spatial.ForestRaster, invisibly.
 ws3AllocateSpatial <- function(fm, hdtTable, invPath, outDir, baseYear, periodLength,
-                               cellArea = NULL) {
+                               cellArea = NULL, seed = NULL) {
   if (!is.null(cellArea) && !(length(cellArea) == 1L && is.finite(cellArea) && cellArea > 0))
     stop("ws3AllocateSpatial: cellArea must be NULL or one positive number")
   py_main <- reticulate::import_main()
@@ -180,6 +183,33 @@ _fr = _ws3s.ForestRaster(
   fr <- reticulate::py_eval("_fr", convert = FALSE)
   if (!is.null(cellArea)) reticulate::py_set_attr(fr, "_pixel_area", as.numeric(cellArea))
   ws3ExactAgeAllocation(fr)
+  if (!is.null(seed)) seedWs3Rngs(seed, baseYear)
   reticulate::py_run_string("_fr.allocate_schedule(mask=tuple(['?'] * _ws3fm.nthemes()), sda_mode='randblk', nthresh=1)")
   invisible(fr)
+}
+
+# pythonSeedArg(): the `pythonSeed` parameter as ws3AllocateSpatial()'s `seed`: NULL (nothing is
+# seeded) when NA, otherwise one non-negative integer.
+pythonSeedArg <- function(pythonSeed) {
+  if (length(pythonSeed) == 0 || is.na(pythonSeed[1])) return(NULL)
+  if (length(pythonSeed) != 1 || pythonSeed < 0 || pythonSeed != round(pythonSeed))
+    stop("biomass_ws3Harvest: pythonSeed must be NA or one non-negative integer")
+  as.integer(pythonSeed)
+}
+
+# seedWs3Rngs(): seed the random number generators ws3's spatial allocation draws from, from
+# `seed` and `year`. ws3.spatial.ForestRaster.allocate_schedule() picks cells and, in block mode
+# (randblk), shuffles blocks with numpy's global RandomState (np.random.choice,
+# np.random.shuffle), which R's set.seed() does not reach. numpy's global RandomState is seeded
+# with [seed, year] and Python's `random` with "seed-year" (as spades_ws3's seed_rngs()), so each
+# (seed, year) has its own stream: years differ from each other but repeat from run to run.
+seedWs3Rngs <- function(seed, year) {
+  seed <- pythonSeedArg(seed)
+  if (is.null(seed)) stop("seedWs3Rngs: seed must be one non-negative integer")
+  if (length(year) != 1L || is.na(year) || year < 0 || year != round(year))
+    stop("seedWs3Rngs: year must be one non-negative integer")
+  reticulate::py_run_string(sprintf(
+    "import numpy as _np, random as _random\n_np.random.seed([%d, %d])\n_random.seed('%d-%d')",
+    seed, as.integer(year), seed, as.integer(year)))
+  invisible(NULL)
 }

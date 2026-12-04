@@ -67,6 +67,7 @@ the other modules make, and no Python object sits in the simList while their ini
 | `skipUnsupportedConstraints` | `FALSE` | Drop rules of unsupported types with a warning instead of stopping |
 | `planPriority` | `2` | Event priority of `ws3Plan` |
 | `harvestPriority` | `2.5` | Event priority of `harvest` |
+| `pythonSeed` | `NA` | Seed of the Python random number generators ws3's spatial allocation draws from (numpy's global RandomState, Python's `random`), set from (pythonSeed, year) before each plan's allocation; NA seeds nothing |
 
 When other ws3 modules in the simulation read the period length too (e.g. `ws3Verify`, which reads `.globals$ws3PeriodLength`), set `ws3PeriodLength` through `.globals` so they all use the same value.
 

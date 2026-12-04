@@ -136,7 +136,15 @@ defineModule(sim, list(
     defineParameter("harvestPriority", "numeric", 2.5, NA, NA,
                     paste("Event priority of the yearly `harvest` event. Must be above `planPriority`,",
                           "and before the module that applies `disturbanceTable` when",
-                          "`writeDisturbanceTable` is TRUE"))
+                          "`writeDisturbanceTable` is TRUE")),
+    defineParameter("pythonSeed", "integer", NA_integer_, 0L, NA,
+                    paste("Seed for the random number generators ws3's spatial allocation uses in Python,",
+                          "which the R seed does not reach: it picks cells and shuffles blocks with numpy's",
+                          "global RandomState. NA (default): nothing is seeded, as before. Set (a",
+                          "non-negative integer): just before each plan's spatial allocation, numpy's",
+                          "global RandomState and Python's 'random' are seeded from (pythonSeed, year),",
+                          "so each plan draws differently and a run with the same R seed and pythonSeed",
+                          "repeats exactly"))
   ),
   inputObjects = bindrows(
     expectsInput("cohortData",       "data.table", "LandR cohort data",          "Biomass_core"),
@@ -626,7 +634,8 @@ with open('%s', 'w') as _f:
   ws3AllocateSpatial(fm, invRast$hdt_table, invRast$path, outDir,
                      baseYear     = as.integer(time(sim)),
                      periodLength = as.integer(P(sim)$ws3PeriodLength),
-                     cellArea     = cellArea)
+                     cellArea     = cellArea,
+                     seed         = pythonSeedArg(P(sim)$pythonSeed)) # NULL when NA: nothing seeded
 
   # ── 7. Record schedule for reporting ────────────────────────────────────────
   # compile_product(t, 'vol', acode='clearcut') reads fm.applied_actions[t]

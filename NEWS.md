@@ -1,5 +1,13 @@
 # biomass_ws3Harvest (development version)
 
+## Seeding ws3's Python random number generators
+
+* New parameter `pythonSeed` (`NA`, a no-op). ws3's spatial allocation
+  (`ws3.spatial.ForestRaster.allocate_schedule()`, block mode) picks cells and shuffles blocks with
+  numpy's global RandomState, which the R seed does not reach. When set, numpy's global
+  RandomState and Python's `random` are seeded from (`pythonSeed`, year) just before each plan's
+  allocation (`seedWs3Rngs()`, `R/spatialBridge.R`), so runs with the same seeds repeat exactly.
+
 ## Harvested-area target
 
 * New parameters `harvestAreaTarget` (`NA`, a no-op) and `harvestAreaTolerance` (`0`). With a
