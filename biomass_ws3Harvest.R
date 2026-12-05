@@ -10,7 +10,8 @@ defineModule(sim, list(
   timeunit    = "year",
   citation    = list(),
   documentation = list(),
-  reqdPkgs    = list("data.table", "terra", "reticulate"),
+  reqdPkgs    = list("data.table", "terra", "reticulate",
+                     "AllenLarocque/disturbanceTable@1c7e598250e005df4d21762e9a79dccfc18b04e6 (>= 0.2.0)"),
   parameters  = bindrows(
     defineParameter("ws3Horizon",       "integer", 10L,   1L, 50L,
                     "Number of WS3 planning periods"),
@@ -19,7 +20,131 @@ defineModule(sim, list(
     defineParameter("ws3MinHarvestAge", "integer", 40L,   0L, 300L,
                     "Minimum stand age eligible for harvest"),
     defineParameter("ws3Solver",        "character", "highs", NA, NA,
-                    "WS3 solver backend: highs, gurobi, or pulp")
+                    "WS3 solver backend: highs, gurobi, or pulp"),
+    defineParameter("harvestAreaTarget", "numeric", NA_real_, 0, NA,
+                    paste("Harvested area per year, in ha. NA (default): the plan maximises harvested",
+                          "volume with the volume of every period within 5 % of the first period's",
+                          "(even flow). A number: the harvested area of every period of the plan is",
+                          "this target times `ws3PeriodLength` (between (1 - `harvestAreaTolerance`) and",
+                          "(1 + `harvestAreaTolerance`) times it), volume is still maximised within",
+                          "that, and there is no even-flow constraint (the area target sets the flow).",
+                          "Areas are those of ws3's model: (x resolution)^2 per cell, or the mean true",
+                          "cell area with `useStandInventory`, `useThlb` or `useHarvestConstraints`.",
+                          "A plan that cannot meet it is infeasible: no harvest that period (with a",
+                          "warning), as for any solve that is not optimal")),
+    defineParameter("harvestAreaTolerance", "numeric", 0, 0, 1,
+                    paste("With `harvestAreaTarget`: the relative band around each period's target",
+                          "area (0, the default: equality). Not used otherwise")),
+    defineParameter("ws3PeriodLength",  "integer", 10L,   1L, 100L,
+                    paste("Years per WS3 planning period, and between WS3 solves.",
+                          "A `.globals` value of the same name sets it, as for any parameter;",
+                          "use `.globals` when other modules (e.g. ws3Verify) read it too")),
+    defineParameter("writeDisturbanceTable", "logical", FALSE, NA, NA,
+                    paste("If TRUE, the `harvest` event appends the year's clearcut cells to",
+                          "`disturbanceTable` as planned rows (the planned columns of",
+                          "`disturbanceTable::disturbanceTableColumns()`): one whole-pixel clearcut",
+                          "per cell (speciesCode, ageMin and ageMax NA, severity 1, type 'clearcut',",
+                          "source 'biomass_ws3Harvest'). A planned cell gets no row only on evidence of",
+                          "a disturbance since the plan: it has no cohorts now, another source's",
+                          "`appliedDisturbances` rows hit it since the plan year, or another source has",
+                          "planned a whole-cell row for it this year in `disturbanceTable`. The number",
+                          "skipped is reported by message(). FALSE writes nothing and creates no",
+                          "`disturbanceTable`. `appliedDisturbances` (optional, e.g. from",
+                          "disturbanceApply_LandR; read only then) holds the latest year's applied",
+                          "disturbance rows.")),
+    defineParameter("applyHarvest", "logical", TRUE, NA, NA,
+                    paste("If TRUE, the `harvest` event clears the year's clearcut cells itself",
+                          "(pixelGroup 0, cohorts of emptied pixel groups dropped). FALSE leaves",
+                          "`cohortData` and `pixelGroupMap` alone, for a module that applies the",
+                          "planned rows of `disturbanceTable` (use with `writeDisturbanceTable = TRUE`).",
+                          "The module's own cut is the whole year's raster: it is not limited by the cells",
+                          "the planned rows skip")),
+    defineParameter("harvestPrescription", "character", NA_character_, NA, NA,
+                    paste("Value of the `prescription` column of the planned rows. Only used when",
+                          "`writeDisturbanceTable` is TRUE")),
+    defineParameter("useStandInventory", "logical", FALSE, NA, NA,
+                    paste("If TRUE, `ws3Plan` builds the stands from `standInventory` instead of from",
+                          "the largest cohort of each pixel group: the stand is the inventory's",
+                          "`standID`, its age and species are the inventory's `age` and",
+                          "`leadingSpecies`. Ecoregion and site quality still come from `cohortData`",
+                          "(the leading species' cohorts in the pixel's pixel group). The inventory's",
+                          "`year` must be the year of the plan, so `planPriority` must be after the",
+                          "module that builds it. Pixels with NA `age` or `leadingSpecies`, or absent",
+                          "from it, are not planned; an inventory with nothing to plan plans no harvest",
+                          "(with a message). Stricter than simpleHarvestPlanning in two ways: every",
+                          "pixel of a stand must have the same age, leading species, ecoregion and site",
+                          "quality, and an inventory pixel with no cohort of its leading species (or no",
+                          "pixel group) stops the run. standIDs may be any integers (positive ones are ws3's block IDs; if any is <= 0, all get block IDs 1..n).",
+                          "Areas: every planned cell counts as the mean true cell area of the planned",
+                          "cells (terra::cellSize(transform = TRUE)), in the LP and in the spatial",
+                          "allocation alike; FALSE keeps ws3's (x resolution)^2 per cell.",
+                          "`standInventory` (a data.table, read only then): one row per forested pixel",
+                          "for one year: pixelIndex, standID, year, age, leadingSpecies (other columns,",
+                          "e.g. stratum, curveID and volume, are not used, except yearsSinceDisturbance:",
+                          "see `useHarvestConstraints`)")),
+    defineParameter("useThlb", "logical", FALSE, NA, NA,
+                    paste("If TRUE, `ws3Plan` reads `thlb`: only cells where it is 1 can be harvested",
+                          "(NA, 0 and fractions below 1 are outside the timber harvesting land base).",
+                          "Stands outside it stay in the ws3 model, never harvested, and count in",
+                          "their zones' areas for `maxShareBelowAge` rules. Stand areas are true cell",
+                          "areas, as with `useStandInventory`. `thlb` (a SpatRaster, read only then) is on the",
+                          "grid of pixelGroupMap: 1 inside (operable), NA outside")),
+    defineParameter("useHarvestConstraints", "logical", FALSE, NA, NA,
+                    paste("If TRUE, `ws3Plan` applies the rules of `harvestConstraints` in the ws3 model:",
+                          "`noHarvest` (no harvest in the zone), `minAge` and `rotation` (minimum",
+                          "operable age; a stand in several zones takes the largest, and never less",
+                          "than `ws3MinHarvestAge`), and `maxShareBelowAge` (in every period, the",
+                          "zone's area younger than `belowAge` right after that period's harvest is",
+                          "at most `maxShare` of the zone's area; ages in classes of the period length,",
+                          "so `belowAge` is in effect rounded up to a multiple of it). A zone whose",
+                          "young area exceeds its limit at the start of a period even with no harvest",
+                          "gets no harvest in that period and no share constraint for it (with a",
+                          "message). Each stand is split by the combination of zones its cells are in",
+                          "(one more ws3 theme). Stand areas are true cell areas, as with",
+                          "`useStandInventory`: every cell counts as the mean true cell area, so zone",
+                          "shares are in effect cell-count shares; on grids whose cell areas vary",
+                          "strongly they are approximate. The spatial allocation cuts whole cells, one",
+                          "development type and age at a time, so a year's young area can exceed a",
+                          "binding share cap: typically by under one cell per zone per year, not a",
+                          "guaranteed bound (measure it with a zone-share check of the yearly cuts).",
+                          "Across plans, the module keeps the cells it cut (its own cut, or its planned",
+                          "rows) and the year: a cut cell with no stand at a later plan (no cohorts, or",
+                          "no inventory row) enters the model in its zones as a never-harvested stand",
+                          "aged the years since the cut, so it counts in the zone areas, the young",
+                          "areas and the over-the-limit check. With `useStandInventory` and an inventory",
+                          "column `yearsSinceDisturbance` (NA = none recorded), a pixel is young for",
+                          "`maxShareBelowAge` (share rows and the over-the-limit check) by",
+                          "min(age, yearsSinceDisturbance) until ws3 harvests it; its age (growth, yields,",
+                          "operability) stays the inventory's age. That young clock is in age classes of the",
+                          "period length, as ws3's ages (10-year periods: aged 34, disturbed 7 years ago:",
+                          "young clock 0); zone names may then not contain '~'.",
+                          "Zone layers must be 1 or NA; at most 30",
+                          "zone layers (rule zones, plus the THLB with `useThlb`).",
+                          "`harvestConstraints` (read only then) is list(zones, rules): `zones` a",
+                          "SpatRaster on the grid of pixelGroupMap, one named layer per zone (1 inside,",
+                          "NA outside; NULL with no rules), `rules` a data.table, one row per rule",
+                          "(ruleID, zoneLayer, type, minAge, maxShare, belowAge, rotationAge; other",
+                          "columns such as category and source are not used). Read by column name")),
+    defineParameter("skipUnsupportedConstraints", "logical", FALSE, NA, NA,
+                    paste("With `useHarvestConstraints`, a rule of another type than noHarvest, minAge,",
+                          "rotation or maxShareBelowAge stops the run; if TRUE such rules are dropped",
+                          "with a warning instead")),
+    defineParameter("planPriority", "numeric", 2, NA, NA,
+                    paste("Event priority of `ws3Plan` (lower runs earlier within a year). The default",
+                          "runs after biomass_yieldTablesWS3's curve update (priority 1); set it after",
+                          "any module whose output the plan reads in the same year")),
+    defineParameter("harvestPriority", "numeric", 2.5, NA, NA,
+                    paste("Event priority of the yearly `harvest` event. Must be above `planPriority`,",
+                          "and before the module that applies `disturbanceTable` when",
+                          "`writeDisturbanceTable` is TRUE")),
+    defineParameter("pythonSeed", "integer", NA_integer_, 0L, NA,
+                    paste("Seed for the random number generators ws3's spatial allocation uses in Python,",
+                          "which the R seed does not reach: it picks cells and shuffles blocks with numpy's",
+                          "global RandomState. NA (default): nothing is seeded, as before. Set (a",
+                          "non-negative integer): just before each plan's spatial allocation, numpy's",
+                          "global RandomState and Python's 'random' are seeded from (pythonSeed, year),",
+                          "so each plan draws differently and a run with the same R seed and pythonSeed",
+                          "repeats exactly"))
   ),
   inputObjects = bindrows(
     expectsInput("cohortData",       "data.table", "LandR cohort data",          "Biomass_core"),
@@ -27,60 +152,181 @@ defineModule(sim, list(
     expectsInput("biomassMap",       "SpatRaster", "Total biomass raster",       "Biomass_core"),
     expectsInput("species",          "data.table", "Species parameters",         "Biomass_borealDataPrep"),
     expectsInput("speciesEcoregion", "data.table", "Species x ecoregion params", "Biomass_borealDataPrep"),
-    expectsInput("ws3YieldCurves",   "list",       "Yield curves per dev type",  "biomass_yieldTablesWS3")
+    expectsInput("ws3YieldCurves",   "list",       "Yield curves per dev type",  "biomass_yieldTablesWS3"),
+    ## The four optional inputs below are read at event time only, so no module needs to create them
+    ## before this module's init: the init only checks parameters and schedules events. When no module
+    ## creates them, SpaDES may run this init early (with spades.allowInitDuringSimInit); that is harmless.
+    expectsInput("standInventory",   "data.table",
+                 paste("Optional; used only when `useStandInventory` is TRUE. One row per forested",
+                       "pixel for one year: pixelIndex, standID, year, age, leadingSpecies (other",
+                       "columns, e.g. stratum, curveID and volume, are not used). An optional",
+                       "yearsSinceDisturbance column is used for `maxShareBelowAge` rules (see",
+                       "`useHarvestConstraints`)"), NA),
+    expectsInput("thlb",             "SpatRaster",
+                 paste("Optional; used only when `useThlb` is TRUE. Timber harvesting land base, on",
+                       "the grid of pixelGroupMap: 1 inside (operable), NA outside"), NA),
+    expectsInput("harvestConstraints", "list",
+                 paste("Optional; used only when `useHarvestConstraints` is TRUE. list(zones, rules):",
+                       "`zones` a SpatRaster on the grid of pixelGroupMap, one named layer per zone",
+                       "(1 inside, NA outside; NULL with no rules), `rules` a data.table, one row per",
+                       "rule (ruleID, zoneLayer, type, minAge, maxShare, belowAge, rotationAge; other",
+                       "columns such as category and source are not used). Read by column name"), NA),
+    expectsInput("disturbanceTable", "data.table",
+                 paste("Optional. Table of disturbance rows shared between modules. Planned rows are",
+                       "appended to it when `writeDisturbanceTable` is TRUE; created if absent"), NA),
+    expectsInput("appliedDisturbances", "data.table",
+                 paste("Optional (e.g. from disturbanceApply_LandR); used only when",
+                       "`writeDisturbanceTable` is TRUE. The latest year's applied disturbance rows;",
+                       "cells another source hit since the plan get no planned row"), NA)
   ),
   outputObjects = bindrows(
-    createsOutput("rstCurrentHarvest",  "SpatRaster", "Harvest disturbance raster (consumed by Biomass_core)"),
-    createsOutput("cohortData",         "data.table", "Cohorts of pixel groups left with no cells after harvest are removed"),
-    createsOutput("pixelGroupMap",      "SpatRaster", "Harvested cells set to 0 (forest with no cohorts)"),
-    createsOutput("ws3HarvestSchedule", "data.table", "WS3 harvest schedule for reporting")
+    createsOutput("rstCurrentHarvest",  "SpatRaster", paste("The year's planned clearcut raster (1 where ws3 allocated",
+                                                            "the cut to this year, NA elsewhere), or NULL in a year with",
+                                                            "none. This module cuts it only when `applyHarvest` is TRUE")),
+    createsOutput("cohortData",         "data.table", paste("Cohorts of pixel groups left with no cells after harvest are removed",
+                                                            "(unchanged when `applyHarvest` is FALSE)")),
+    createsOutput("pixelGroupMap",      "SpatRaster", paste("Harvested cells set to 0 (forest with no cohorts);",
+                                                            "unchanged when `applyHarvest` is FALSE")),
+    createsOutput("ws3HarvestSchedule", "data.table", "WS3 harvest schedule for reporting"),
+    createsOutput("disturbanceTable",   "data.table",
+                  paste("Only when `writeDisturbanceTable` is TRUE: each year's planned rows (one per",
+                        "clearcut cell) appended to the shared disturbance table"))
   )
 ))
 
 doEvent.biomass_ws3Harvest <- function(sim, eventTime, eventType) {
   switch(eventType,
     init = {
-      # source helper files (harvestBridge before actionDispatch — applyClearcut needed in registry)
-      lapply(c("inventoryBridge.R", "harvestBridge.R", "actionDispatch.R", "spatialBridge.R"),
-             function(f) source(file.path(modulePath(sim), currentModule(sim), "R", f)))
+      ## Only checks that Python ws3 is available, checks parameters and schedules events. It reads
+      ## no other module's objects and puts no Python object in the simList, so it may run before the
+      ## other modules' inits (SpaDES runs it during simInit with spades.allowInitDuringSimInit, as it
+      ## has inputs no module creates). The ws3 model is built at the first ws3Plan (.ws3BuildModel()).
+      .ws3CheckAvailable()   # every run plans with ws3: fail now, not at the first plan
+      if (isTRUE(P(sim)$writeDisturbanceTable) && length(P(sim)$harvestPrescription) != 1L)
+        stop("harvestPrescription must be a single string (or NA_character_)")
+      checkAreaTarget(P(sim)$harvestAreaTarget, P(sim)$harvestAreaTolerance)
+      prio <- c(P(sim)$planPriority, P(sim)$harvestPriority)
+      if (length(P(sim)$planPriority) != 1L || length(P(sim)$harvestPriority) != 1L ||
+          !is.numeric(prio) || !all(is.finite(prio)) || prio[1] >= prio[2])
+        stop("planPriority and harvestPriority must be single finite numbers, ",
+             "planPriority below harvestPriority")
 
-      # also source siteQuality from biomass_yieldTablesWS3
-      source(file.path(modulePath(sim), "biomass_yieldTablesWS3", "R", "siteQuality.R"))
-      source(file.path(modulePath(sim), "biomass_yieldTablesWS3", "R", "curveCache.R"))
+      sim <- scheduleEvent(sim, start(sim), "biomass_ws3Harvest", "ws3Plan",
+                           eventPriority = P(sim)$planPriority)    # default: after updateCurves (1)
+      sim <- scheduleEvent(sim, start(sim), "biomass_ws3Harvest", "harvest",
+                           eventPriority = P(sim)$harvestPriority) # default: after ws3Plan, before growth
+    },
+    ws3Plan = {
+      ## a new plan: start collecting the cells other sources disturb from this year on
+      if (isTRUE(P(sim)$writeDisturbanceTable)) {
+        sim$.ws3PlanYear <- as.integer(time(sim))
+        sim$.ws3DisturbedSincePlan <- integer()
+        ## the applied rows already there: the plan sees their effect, so they do not count as
+        ## "since the plan". The apply step replaces the object each year, so while it is still
+        ## this one, nothing new has been applied.
+        sim$.ws3AppliedAtPlan <- sim$appliedDisturbances
+      }
+      if (is.null(sim$.ws3fm)) sim <- .ws3BuildModel(sim)   # the first plan builds the ws3 model
+      sim <- .ws3Plan(sim)
+      sim <- scheduleEvent(sim, time(sim) + P(sim)$ws3PeriodLength,
+                           "biomass_ws3Harvest", "ws3Plan", eventPriority = P(sim)$planPriority)
+    },
+    harvest = {
+      ## the cut ws3Plan allocated to this year
+      clearcut <- readHarvestYear(time(sim), file.path(outputPath(sim), "harvest"))
+      clearcutVals <- if (is.null(clearcut)) NULL else terra::values(clearcut, mat = FALSE)
+      ## the year's planned rows, from the state before this module's own cut
+      if (isTRUE(P(sim)$writeDisturbanceTable)) {
+        if (!is.null(sim$.ws3PlanYear) &&
+            !identical(sim$appliedDisturbances, sim$.ws3AppliedAtPlan))
+          sim$.ws3DisturbedSincePlan <- union(sim$.ws3DisturbedSincePlan,
+            disturbedByOtherSources(sim$appliedDisturbances, sim$.ws3PlanYear))
+        skips <- plannedSkips(clearcutCells(clearcutVals), sim$cohortData, sim$pixelGroupMap,
+                              disturbedSincePlan = sim$.ws3DisturbedSincePlan,
+                              disturbanceTable = sim$disturbanceTable, year = time(sim))
+        msg <- skipMessage(skips, time(sim))
+        if (!is.null(msg)) message(msg)
+        planned <- plannedRowsFromAllocation(clearcutVals, time(sim), P(sim)$harvestPrescription,
+                                             skipCells = skips$pixelIndex)
+        sim$disturbanceTable <- if (is.null(sim$disturbanceTable)) planned else
+          rbind(sim$disturbanceTable, planned, fill = TRUE)
+      }
+      if (!is.null(clearcut)) {
+        ## with applyHarvest FALSE, cohorts are left for a module that applies the planned rows
+        if (isTRUE(P(sim)$applyHarvest)) {
+          res <- applyHarvestAction("clearcut", clearcutVals, sim$cohortData, sim$pixelGroupMap)
+          sim$cohortData    <- res$cohortData
+          sim$pixelGroupMap <- res$pixelGroupMap
+        }
+        sim$rstCurrentHarvest <- clearcut
+      } else {
+        sim$rstCurrentHarvest <- NULL   # no cut this year: do not leave last year's showing
+      }
+      ## with harvest constraints, keep this module's cuts (its own, and its planned rows) for the
+      ## later plans' zone shares (R/cutHistory.R)
+      if (isTRUE(P(sim)$useHarvestConstraints)) {
+        cutNow <- integer()
+        if (isTRUE(P(sim)$applyHarvest)) cutNow <- clearcutCells(clearcutVals)
+        if (isTRUE(P(sim)$writeDisturbanceTable)) cutNow <- union(cutNow, planned$pixelIndex)
+        sim$.ws3CutHistory <- recordCuts(sim$.ws3CutHistory, cutNow, time(sim))
+      }
+      sim <- scheduleEvent(sim, time(sim) + 1, "biomass_ws3Harvest", "harvest",
+                           eventPriority = P(sim)$harvestPriority)
+    }
+  )
+  invisible(sim)
+}
 
-      # verify Python ws3 is importable
-      tryCatch(
-        reticulate::import("ws3"),
-        error = function(e) stop(
-          "biomass_ws3Harvest: cannot import Python 'ws3'. ",
-          "Run: pip install ws3\nOriginal error: ", e$message
-        )
-      )
-      ws3 <- reticulate::import("ws3")
+## Stops, with the message .ws3BuildModel() gives when the import fails, if Python ws3 is not
+## available. Called by init, so a missing ws3 is reported before the other modules' inits and the
+## first plan run. Nothing is put in the simList.
+.ws3CheckAvailable <- function() {
+  ok <- tryCatch(isTRUE(reticulate::py_module_available("ws3")),
+                 error = function(e) structure(FALSE, msg = conditionMessage(e)))
+  if (!isTRUE(ok))
+    stop("biomass_ws3Harvest: cannot import Python 'ws3'. ",
+         "Run: pip install ws3\nOriginal error: ",
+         if (is.null(attr(ok, "msg"))) "Python module 'ws3' is not available" else attr(ok, "msg"))
+  invisible(TRUE)
+}
 
-      # initialise ForestModel
-      ws3ModelPath <- file.path(outputPath(sim), "ws3")
-      if (!dir.exists(ws3ModelPath)) dir.create(ws3ModelPath, recursive = TRUE)
-      sim$.ws3fm <- ws3$forest$ForestModel(
-        model_name    = "LandR_WS3",
-        model_path    = ws3ModelPath,
-        base_year     = as.integer(P(sim)$ws3BaseYear),
-        horizon       = as.integer(P(sim)$ws3Horizon),
-        period_length = as.integer(params(sim)$.globals$ws3PeriodLength)
-      )
-      # Register 3 placeholder themes (speciesCode, site_quality, ecoregion) before
-      # adding any actions. nthemes() must equal len(dtype_key) = 3 or ws3 will
-      # raise IndexError: tuple index out of range when applying actions.
-      sim$.ws3fm$`_themes` <- reticulate::py_eval("[{}, {}, {}]")
+## Builds the ws3 ForestModel (sim$.ws3fm) in the Python session: an empty model with the period
+## length, horizon and base year of the parameters, 3 placeholder themes (4 with zones), and the
+## clearcut and null actions. Called by the first ws3Plan event, not by init, so that no Python
+## object is in the simList before the first plan (e.g. while other modules' inits run, or are cached).
+.ws3BuildModel <- function(sim) {
+  # verify Python ws3 is importable
+  ws3 <- tryCatch(
+    reticulate::import("ws3"),
+    error = function(e) stop(
+      "biomass_ws3Harvest: cannot import Python 'ws3'. ",
+      "Run: pip install ws3\nOriginal error: ", e$message
+    )
+  )
 
-      # Register "clearcut" as a harvest action (is_harvest=True) with a minimum
-      # age operability constraint, following the spades_ws3 bootstrap_actions pattern.
-      # Also register "null" as the grow-in-place action via add_null_action().
-      # acodes passed to add_problem must include both.
-      py_main <- reticulate::import_main()
-      py_main$`_ws3fm_init`          <- sim$.ws3fm
-      py_main$`_ws3_min_harvest_age` <- as.integer(P(sim)$ws3MinHarvestAge)
-      reticulate::py_run_string("
+  ws3ModelPath <- file.path(outputPath(sim), "ws3")
+  if (!dir.exists(ws3ModelPath)) dir.create(ws3ModelPath, recursive = TRUE)
+  sim$.ws3fm <- ws3$forest$ForestModel(
+    model_name    = "LandR_WS3",
+    model_path    = ws3ModelPath,
+    base_year     = as.integer(P(sim)$ws3BaseYear),
+    horizon       = as.integer(P(sim)$ws3Horizon),
+    period_length = as.integer(P(sim)$ws3PeriodLength)
+  )
+  # Register 3 placeholder themes (speciesCode, site_quality, ecoregion) before
+  # adding any actions. nthemes() must equal len(dtype_key) = 3 or ws3 will
+  # raise IndexError: tuple index out of range when applying actions.
+  # With the THLB or harvest constraints, a 4th theme holds each stand's zone combination.
+  sim$.ws3fm$`_themes` <- reticulate::py_eval(if (.ws3UseZones(sim)) "[{}, {}, {}, {}]" else "[{}, {}, {}]")
+
+  # Register "clearcut" as a harvest action (is_harvest=True) with a minimum
+  # age operability constraint, following the spades_ws3 bootstrap_actions pattern.
+  # Also register "null" as the grow-in-place action via add_null_action().
+  # acodes passed to add_problem must include both.
+  py_main <- reticulate::import_main()
+  py_main$`_ws3fm_init`          <- sim$.ws3fm
+  py_main$`_ws3_min_harvest_age` <- as.integer(P(sim)$ws3MinHarvestAge)
+  reticulate::py_run_string("
 import ws3.forest as _ws3f_mod
 _fm   = _ws3fm_init
 _mask = tuple(['?'] * _fm.nthemes())
@@ -92,32 +338,7 @@ _fm.transitions['clearcut'] = {_mask: {'': _tgt}}
 _fm.add_null_action()   # registers 'null' grow-in-place action
 del _fm, _ws3fm_init
 ")
-
-      sim <- scheduleEvent(sim, start(sim), "biomass_ws3Harvest", "ws3Plan",
-                           eventPriority = 2)   # after updateCurves (priority 1)
-      sim <- scheduleEvent(sim, start(sim), "biomass_ws3Harvest", "harvest",
-                           eventPriority = 2.5) # after ws3Plan, before Biomass_core growth
-    },
-    ws3Plan = {
-      sim <- .ws3Plan(sim)
-      sim <- scheduleEvent(sim, time(sim) + params(sim)$.globals$ws3PeriodLength,
-                           "biomass_ws3Harvest", "ws3Plan", eventPriority = 2)
-    },
-    harvest = {
-      ## each year, the cut ws3Plan allocated to that year
-      res <- applyHarvestYear(time(sim), file.path(outputPath(sim), "harvest"),
-                              sim$cohortData, sim$pixelGroupMap)
-      if (!is.null(res)) {
-        sim$cohortData        <- res$cohortData
-        sim$pixelGroupMap     <- res$pixelGroupMap
-        sim$rstCurrentHarvest <- res$harvestRast
-      } else {
-        sim$rstCurrentHarvest <- NULL   # no cut this year: do not leave last year's showing
-      }
-      sim <- scheduleEvent(sim, time(sim) + 1, "biomass_ws3Harvest", "harvest", eventPriority = 2.5)
-    }
-  )
-  invisible(sim)
+  sim
 }
 
 .ws3Plan <- function(sim) {
@@ -125,24 +346,87 @@ del _fm, _ws3fm_init
   # earlier run for the harvest event to apply
   harvestPath <- file.path(outputPath(sim), "harvest")
   unlink(file.path(harvestPath, sprintf("clearcut_%d.tif",
-                                        time(sim) + seq_len(params(sim)$.globals$ws3PeriodLength) - 1)))
+                                        time(sim) + seq_len(P(sim)$ws3PeriodLength) - 1)))
 
   ws3 <- reticulate::import("ws3")
   fm  <- sim$.ws3fm
 
-  # ── 1. Derive pixel areas ───────────────────────────────────────────────────
-  pixelArea <- ws3PixelArea(sim$pixelGroupMap)
-
-  # ── 2. Bin site quality (use max maxANPP across ecoregions per species as ceiling) ──
+  # ── 1. Bin site quality (use max maxANPP across ecoregions per species as ceiling) ──
   speciesMaxANPP <- sim$speciesEcoregion[, .(globalMaxANPP = max(maxANPP, na.rm = TRUE)),
                                           by = speciesCode]
   cd <- binSiteQuality(sim$cohortData, sim$speciesEcoregion, speciesMaxANPP,
                        bins = c(0.33, 0.67))
 
+  # ── 2. Stands and the map of their cells ────────────────────────────────────
+  # By default the cohorts and pixel groups: buildWs3Inventory() and buildInventoryRaster() take
+  # each pixel group's largest cohort. With useStandInventory, one row per inventory stand (a
+  # largest-cohort row already) and a map of standIDs in place of the pixel group map.
+  # With the inventory, every cell counts as the mean true cell area (cellArea), in the LP and in
+  # the spatial allocation; by default ws3's (x resolution)^2 (cellArea NULL).
+  # With useThlb or useHarvestConstraints, each stand is then split by the zone combination of its
+  # cells (zoneStands()), and every cell counts as the mean true cell area, as with the inventory.
+  stands   <- cd
+  standMap <- sim$pixelGroupMap
+  cellArea <- NULL
+  useZones <- .ws3UseZones(sim)
+  if (isTRUE(P(sim)$useStandInventory)) {
+    if (is.null(sim$standInventory))
+      stop("useStandInventory is TRUE but standInventory is not supplied")
+    px <- inventoryPixels(sim$standInventory, sim$pixelGroupMap, year = time(sim))
+    if (nrow(px) == 0L) {
+      message("biomass_ws3Harvest: standInventory has no pixels to plan at year ", time(sim),
+              " — no harvest this period")
+      sim$ws3HarvestSchedule <- NULL
+      return(sim)
+    }
+    stands    <- standsFromInventory(px, cd, sim$pixelGroupMap)
+    standMap  <- standMapFromInventory(px, sim$pixelGroupMap)
+  }
+  ## with harvest constraints, cells this module cut that have no stand now count in their zones as
+  ## young, aging, never-harvested stands (R/cutHistory.R)
+  nCut <- 0L
+  if (isTRUE(P(sim)$useHarvestConstraints)) {
+    withCuts <- addCutStands(stands, standMap, sim$.ws3CutHistory, time(sim))
+    stands   <- withCuts$stands
+    standMap <- withCuts$standMap
+    sim$.ws3CutHistory <- withCuts$history
+    nCut     <- withCuts$nCells
+  }
+  zoneRules <- NULL
+  if (useZones) {
+    zoneIn <- .ws3ZoneInputs(sim)
+    zoneRules <- zoneIn$rules
+    ## with the inventory's yearsSinceDisturbance and a share rule, a pixel is young by
+    ## min(age, yearsSinceDisturbance): its young-clock offset goes into its zone theme value
+    youngOffset <- NULL
+    if (isTRUE(P(sim)$useStandInventory) && "yearsSinceDisturbance" %in% names(sim$standInventory) &&
+        any(zoneRules$type == "maxShareBelowAge")) {
+      share <- zoneRules[type == "maxShareBelowAge"]
+      shareZones <- intersect(unique(share$zoneLayer), names(zoneIn$member))
+      inShare <- if (length(shareZones))
+        rowSums(as.matrix(zoneIn$member[, shareZones, drop = FALSE])) > 0 else
+        rep(FALSE, nrow(zoneIn$member))
+      youngOffset <- inventoryYoungOffset(sim$standInventory, px, P(sim)$ws3PeriodLength,
+                                          inShareZone = inShare,
+                                          maxBelowAge = max(as.numeric(share$belowAge)))
+    }
+    split    <- zoneStands(stands, standMap, zoneIn$member, youngOffset = youngOffset)
+    stands   <- split$stands
+    standMap <- split$standMap
+  }
+  if (isTRUE(P(sim)$useStandInventory) || useZones) {
+    pixelArea <- ws3StandArea(standMap)
+    cellArea  <- attr(pixelArea, "cellArea_ha")
+  } else {
+    pixelArea <- ws3PixelArea(standMap)
+  }
+  extraThemes <- if (useZones) "zoneCombo" else character(0)
+
   # ── 3. Build inventory table ────────────────────────────────────────────────
-  inv <- buildWs3Inventory(cd, pixelArea,
-    periodLength  = params(sim)$.globals$ws3PeriodLength,
-    minHarvestAge = P(sim)$ws3MinHarvestAge
+  inv <- buildWs3Inventory(stands, pixelArea,
+    periodLength  = P(sim)$ws3PeriodLength,
+    minHarvestAge = P(sim)$ws3MinHarvestAge,
+    extraThemes   = extraThemes
   )
 
   if (sum(inv$area_ha) <= 0) {
@@ -171,9 +455,21 @@ def _ws3_ensure_dtype(fm, dtkey):
 ")
   ensure_dtype <- reticulate::py_eval("_ws3_ensure_dtype")
 
-  for (key in names(sim$ws3YieldCurves)) {
-    curve_data <- sim$ws3YieldCurves[[key]]
-    dtkey      <- to_dtkey(key)   # Python tuple e.g. ('Pice_mar', 'med', 'ECO_1')
+  # With zones, one development type per curve and zone combination of this plan's stands
+  curves <- sim$ws3YieldCurves
+  if (nCut > 0L)   # the cut cells' development type: no volume
+    curves[[cutNotRegeneratedKey()]] <- cutNotRegeneratedCurve(reticulate::py_to_r(fm$max_age))
+  dtKeys <- names(curves)
+  curveOf <- dtKeys
+  if (useZones) {
+    combos  <- unique(stands$zoneCombo)
+    curveOf <- rep(dtKeys, each = length(combos))
+    dtKeys  <- paste(curveOf, rep(combos, times = length(names(curves))), sep = "|")
+  }
+  for (k in seq_along(dtKeys)) {
+    key        <- curveOf[k]
+    curve_data <- curves[[key]]
+    dtkey      <- to_dtkey(dtKeys[k])   # Python tuple e.g. ('Pice_mar', 'med', 'ECO_1')
 
     # Create dtype and attach yield curve on first encounter only
     if (reticulate::py_to_r(ensure_dtype(fm, dtkey))) {
@@ -196,6 +492,19 @@ def _ws3_ensure_dtype(fm, dtkey):
   # fm$ynames before doing the token substitution, so without this line it
   # eval()s the literal string 'vol' and raises NameError.
   fm$ynames$add("vol")
+
+  # Harvest constraints: the harvest operability of every development type from its zone
+  # combination, and the young-area share rows, merged into add_problem() below. After every
+  # development type exists and the inventory is loaded, before compile_actions().
+  zoneCons <- NULL
+  if (useZones) {
+    zoneCons <- ws3AddConstraintRules(fm, zoneRules, minHarvestAge = P(sim)$ws3MinHarvestAge,
+                                      youngClock = !is.null(youngOffset),
+                                      acode = "clearcut", zoneTheme = 4L)
+    ## cut cells with no stand are never harvested (they have no cohorts)
+    if (isTRUE(P(sim)$useHarvestConstraints))
+      ws3SetInoperable(fm, cutNotRegeneratedCode, theme = 1L, acode = "clearcut")
+  }
 
   # Propagate actions/transitions to all dtypes, then reset simulation state
   # so initialize_areas() builds the period-0 area accounting from current inventory.
@@ -233,17 +542,35 @@ def _lndr_cflw(fm, path, expr='vol', mask=None):
   z_fn    <- reticulate::py_eval("_partial(_lndr_z,    expr='vol')")
   cflw_fn <- reticulate::py_eval("_partial(_lndr_cflw, expr='vol')")
 
-  # Even-flow constraint: allow up to 5% deviation from the period-1 harvest.
-  cflw_e_py <- ws3FlowConstraints("cflw_vol", P(sim)$ws3Horizon, 0.05)
+  # By default, even flow: every period's volume within 5% of the period-1 harvest. With
+  # harvestAreaTarget, instead every period's harvested area at the target (R/harvestBridge.R).
   acodes_py <- reticulate::r_to_py(list("null", "clearcut"))
   ws3opt    <- reticulate::import("ws3.opt")
+  areaRows  <- NULL
+  if (is.na(P(sim)$harvestAreaTarget)) {
+    cflw_e_py <- ws3FlowConstraints("cflw_vol", P(sim)$ws3Horizon, 0.05)
+    coeff_py  <- reticulate::r_to_py(list(z = z_fn, cflw_vol = cflw_fn))
+  } else {
+    cflw_e_py <- NULL
+    coeff_py  <- reticulate::r_to_py(list(z = z_fn))
+    areaRows  <- ws3AreaTargetRows("harvestArea", P(sim)$ws3Horizon,
+                                   P(sim)$harvestAreaTarget * P(sim)$ws3PeriodLength,
+                                   P(sim)$harvestAreaTolerance)
+    coeff_py$update(areaRows$coeffFuncs)
+  }
+  cgen_py  <- if (is.null(areaRows)) NULL else areaRows$cgenData
+  if (!is.null(zoneCons)) {
+    coeff_py$update(zoneCons$coeffFuncs)
+    if (is.null(cgen_py)) cgen_py <- zoneCons$cgenData else cgen_py$update(zoneCons$cgenData)
+  }
 
   ws3LogPath <- file.path(outputPath(sim), "ws3_python_error.log")
   p <- tryCatch(
     fm$add_problem(
       name        = "harvest",
-      coeff_funcs = reticulate::r_to_py(list(z = z_fn, cflw_vol = cflw_fn)),
+      coeff_funcs = coeff_py,
       cflw_e      = cflw_e_py,
+      cgen_data   = cgen_py,
       acodes      = acodes_py,
       sense       = ws3opt$SENSE_MAXIMIZE,
       solver      = ws3solver,
@@ -296,52 +623,19 @@ with open('%s', 'w') as _f:
   dir.create(outDir, showWarnings = FALSE, recursive = TRUE)
 
   invRast <- buildInventoryRaster(
-    cohortData    = cd,
-    pixelGroupMap = sim$pixelGroupMap,
-    period_length = as.integer(params(sim)$.globals$ws3PeriodLength),
+    cohortData    = stands,
+    pixelGroupMap = standMap,
+    period_length = as.integer(P(sim)$ws3PeriodLength),
     base_year     = as.integer(time(sim)),
-    out_dir       = outDir
+    out_dir       = outDir,
+    extraThemes   = extraThemes
   )
 
-  py_main <- reticulate::import_main()
-  py_main$`_ws3fm`             <- fm
-  py_main$`_ws3_hdt_table`     <- reticulate::r_to_py(invRast$hdt_table)
-  py_main$`_ws3_inv_path`      <- as.character(invRast$path)
-  py_main$`_ws3_snk_path`      <- as.character(outDir)
-  py_main$`_ws3_base_year`     <- as.integer(time(sim))
-  py_main$`_ws3_period_length` <- as.integer(params(sim)$.globals$ws3PeriodLength)
-
-  reticulate::py_run_string("
-import ws3.common as _ws3c, ws3.spatial as _ws3s
-# Workaround for ws3 (<= 1.0.5, main 2026-08): a transition with no age condition is stored
-# under age -1, and ForestModel.apply_action() falls back to it, but
-# ForestRaster.allocate_schedule() looks transitions up by exact age, with no fallback, and
-# raises KeyError: ('null', 9). Copy each age -1 transition to every age that has none: the
-# same target, so the aspatial model is unchanged. Remove once ws3 falls back to -1 there.
-for _dt in _ws3fm.dtypes.values():
-    for (_acode, _age), _target in list(_dt.transitions.items()):
-        if _age == -1:
-            for _a in range(0, _ws3fm.max_age + 1):
-                _dt.transitions.setdefault((_acode, _a), _target)
-_hdt_map = {
-    int(row['hash_val']): (row['speciesCode'], row['site_quality'], row['ecoregionGroup'])
-    for _, row in _ws3_hdt_table.iterrows()
-}
-_fr = _ws3s.ForestRaster(
-    hdt_map          = _hdt_map,
-    hdt_func         = _ws3c.hash_dt,
-    src_path         = _ws3_inv_path,
-    snk_path         = _ws3_snk_path,
-    acode_map        = {'clearcut': 'clearcut', 'null': 'null'},  # every applied action needs a sink
-    forestmodel      = _ws3fm,
-    base_year        = _ws3_base_year,
-    period_length    = _ws3_period_length,
-    horizon          = 1,
-    piggyback_acodes = {}
-)
-")
-  ws3ExactAgeAllocation(reticulate::py_eval("_fr", convert = FALSE))
-  reticulate::py_run_string("_fr.allocate_schedule(mask=('?', '?', '?'), sda_mode='randblk', nthresh=1)")
+  ws3AllocateSpatial(fm, invRast$hdt_table, invRast$path, outDir,
+                     baseYear     = as.integer(time(sim)),
+                     periodLength = as.integer(P(sim)$ws3PeriodLength),
+                     cellArea     = cellArea,
+                     seed         = pythonSeedArg(P(sim)$pythonSeed)) # NULL when NA: nothing seeded
 
   # ── 7. Record schedule for reporting ────────────────────────────────────────
   # compile_product(t, 'vol', acode='clearcut') reads fm.applied_actions[t]
@@ -361,4 +655,29 @@ _sched_df = _pd.DataFrame(
 
   # The harvest event applies the clearcut rasters, one year at a time
   sim
+}
+
+## TRUE when the plan splits stands by zone (useThlb or useHarvestConstraints)
+.ws3UseZones <- function(sim) isTRUE(P(sim)$useThlb) || isTRUE(P(sim)$useHarvestConstraints)
+
+## The zones of the plan: list(member, rules). `member` is zoneMembership() of pixelGroupMap's
+## cells (the rule zones, then "notThlb" with useThlb); `rules` the rules to apply, with a
+## noHarvest rule on "notThlb" with useThlb.
+.ws3ZoneInputs <- function(sim) {
+  template <- sim$pixelGroupMap
+  hc <- list(zones = NULL, rules = data.table(ruleID = character(), zoneLayer = character(),
+                                              type = character()))
+  if (isTRUE(P(sim)$useHarvestConstraints)) {
+    if (is.null(sim$harvestConstraints))
+      stop("useHarvestConstraints is TRUE but harvestConstraints is not supplied")
+    hc <- readHarvestConstraints(sim$harvestConstraints, template,
+                                 skipUnsupported = P(sim)$skipUnsupportedConstraints,
+                                 useThlb = isTRUE(P(sim)$useThlb))
+  }
+  operable <- if (isTRUE(P(sim)$useThlb)) readThlb(sim$thlb, template) else NULL
+  rules <- hc$rules
+  if (!is.null(operable))
+    rules <- rbind(rules, data.table(ruleID = notThlbZone, zoneLayer = notThlbZone, type = "noHarvest"),
+                   fill = TRUE)
+  list(member = zoneMembership(template, hc$zones, operable), rules = rules)
 }

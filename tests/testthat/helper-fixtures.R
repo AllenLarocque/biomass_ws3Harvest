@@ -11,15 +11,17 @@
 library(data.table)
 library(terra)
 
-# devTypeTupleKey lives in the sibling module.
-# ../../../biomass_yieldTablesWS3/R/ resolves correctly from tests/testthat/
-source("../../../biomass_yieldTablesWS3/R/curveCache.R")
-
 # Source this module's helpers — ../../R/ = modules/biomass_ws3Harvest/R/
+source("../../R/devTypeKey.R")
+source("../../R/siteQuality.R")
 source("../../R/inventoryBridge.R")
 source("../../R/harvestBridge.R")
 source("../../R/actionDispatch.R")
 source("../../R/spatialBridge.R")
+source("../../R/plannedRows.R")
+source("../../R/standsFromInventory.R")
+source("../../R/constraintInputs.R")
+source("../../R/cutHistory.R")
 
 # TESTTHAT_WD — absolute path to the project root (4 levels up from tests/testthat/).
 if (nchar(Sys.getenv("TESTTHAT_WD")) == 0L)

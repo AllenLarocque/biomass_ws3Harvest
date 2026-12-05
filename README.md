@@ -26,31 +26,177 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `species` | `data.table` | `Biomass_borealDataPrep` |
 | `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep` |
 | `ws3YieldCurves` | named list | `biomass_yieldTablesWS3` |
+| `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
+| `standInventory` | `data.table` | Optional; used only when `useStandInventory = TRUE` |
+| `thlb` | `SpatRaster` | Optional; used only when `useThlb = TRUE`. 1 = in the timber harvesting land base |
+| `harvestConstraints` | `list` | Optional; used only when `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
+| `appliedDisturbances` | `data.table` | Optional; used only when `writeDisturbanceTable = TRUE`: the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
+
+The four optional inputs are read at event time only. The init builds nothing: it checks that Python
+ws3 is available (stopping if not), checks the parameters and schedules the `ws3Plan` and `harvest`
+events, reads no other module's objects and puts no Python object in the simList. The ws3 model is built at the first `ws3Plan`.
+
+No LandR module creates these four, so SpaDES may run this module's init early: with
+`spades.allowInitDuringSimInit = TRUE` (SpaDES.core's default is `FALSE`) it runs during `simInit()`, and
+the load order may place it before the LandR modules. That is harmless, since the init depends on nothing
+the other modules make, and no Python object sits in the simList while their inits run (or are cached).
 
 ### Output Objects
 
 | Object | Class | Description |
 |---|---|---|
-| `rstCurrentHarvest` | `SpatRaster` | Harvest disturbance raster (consumed by `Biomass_core`) |
+| `rstCurrentHarvest` | `SpatRaster` | The year's planned clearcut raster (1/NA), or NULL; cut by this module only when `applyHarvest = TRUE` |
 | `cohortData` | `data.table` | Harvested cohorts zeroed (`B = 0`, `mortality = original B`) |
 | `ws3HarvestSchedule` | `data.table` | Full WS3 solution for the period (for reporting) |
+| `disturbanceTable` | `data.table` | Only with `writeDisturbanceTable = TRUE`: each year's planned rows appended |
 
 ### Parameters
 
 | Parameter | Default | Description |
 |---|---|---|
-| `ws3PeriodLength` | from `.globals` | Years between WS3 planning solves |
+| `ws3PeriodLength` | `10` | Years per WS3 planning period and between solves; a `.globals` value of the same name sets it |
 | `ws3Horizon` | `10` | Number of WS3 planning periods |
 | `ws3BaseYear` | `2011` | Calendar year for WS3 period 0 |
 | `ws3MinHarvestAge` | `40` | Minimum stand age eligible for harvest |
 | `ws3Solver` | `"highs"` | WS3 solver backend (`"highs"`, `"gurobi"`, or `"pulp"`) |
+| `writeDisturbanceTable` | `FALSE` | Append each year's clearcut cells to `disturbanceTable` as planned rows |
+| `applyHarvest` | `TRUE` | Clear the year's clearcut cells in `cohortData`/`pixelGroupMap`; `FALSE` leaves them to the module that applies `disturbanceTable` |
+| `harvestPrescription` | `NA` | `prescription` value of the planned rows |
+| `useThlb` | `FALSE` | Harvest only cells where `thlb` is 1; the others stay in the model, unharvested |
+| `useHarvestConstraints` | `FALSE` | Apply the rules of `harvestConstraints` in the ws3 model |
+| `skipUnsupportedConstraints` | `FALSE` | Drop rules of unsupported types with a warning instead of stopping |
+| `planPriority` | `2` | Event priority of `ws3Plan` |
+| `harvestPriority` | `2.5` | Event priority of `harvest` |
+| `pythonSeed` | `NA` | Seed of the Python random number generators ws3's spatial allocation draws from (numpy's global RandomState, Python's `random`), set from (pythonSeed, year) before each plan's allocation; NA seeds nothing |
+
+When other ws3 modules in the simulation read the period length too (e.g. `ws3Verify`, which reads `.globals$ws3PeriodLength`), set `ws3PeriodLength` through `.globals` so they all use the same value.
 
 ### Events
 
 | Event | Priority | Timing |
 |---|---|---|
-| `init` | — | Once at sim start — import ws3, initialise ForestModel |
-| `ws3Plan` | 2 | Every `ws3PeriodLength` years (after `updateCurves` at priority 1) |
+| `init` | — | Once at sim start: checks parameters, schedules `ws3Plan` and `harvest`; builds nothing |
+| `ws3Plan` | `planPriority` (2) | Every `ws3PeriodLength` years (after `updateCurves` at priority 1); the first one imports ws3 and builds the ForestModel |
+| `harvest` | `harvestPriority` (2.5) | Every year: the cut allocated to that year (applied, written as planned rows, or both) |
+
+### Planned rows (`writeDisturbanceTable = TRUE`)
+
+Each year's `harvest` event reads that year's `clearcut_<year>.tif` and appends one row per cut cell to
+`disturbanceTable` (columns of `disturbanceTable::disturbanceTableColumns("planned")`): a whole-pixel
+clearcut, with `speciesCode`, `ageMin` and `ageMax` NA (every cohort), `severity = 1`,
+`severityBasis = "biomass"`, `type = "clearcut"`, `source = "biomass_ws3Harvest"`, `stage = "planned"` and
+`prescription = harvestPrescription`. A year with no cut appends nothing; the table exists, with every column.
+
+The period is planned at once but written one year at a time. A planned cell gets no row only on evidence of a
+disturbance since the plan, never because the stand changed by growth or senescence:
+
+| Reason | Evidence |
+|---|---|
+| no cohorts | the cell has no cohorts now (NA, pixel group 0, or a pixel group without cohorts) |
+| disturbed by another source since the plan | a row of `appliedDisturbances` (e.g. from `disturbanceApply_LandR`) from another source, dated the plan year or later, hit the cell. Rows count only once the object differs from the one present when `ws3Plan` ran (the plan saw those); then all its rows count. Collected at each `harvest` event, restarted at each `ws3Plan` |
+| planned by another source this year | another source has a planned whole-cell row (severity 1, `speciesCode`, `ageMin`, `ageMax` NA) for the cell this year in `disturbanceTable` |
+
+What this relies on:
+- `appliedDisturbances` being replaced by each year's applied rows, and holding them until at least this
+  module's next `harvest` event (as `disturbanceApply_LandR` does: its rows of year t-1 are there at
+  year t's `harvest`). An object identical to the one present at `ws3Plan` is taken as nothing new. A
+  disturbance applied and cleared without leaving rows there is not seen; the cell is still planned
+  unless it has no cohorts.
+- `harvestPriority` running after the other planners whose planned whole-cell rows should take the cell:
+  rows another source writes later in the year are not seen.
+
+Each year with skips, a message gives their number by reason. The skips limit only the planned rows: with
+`applyHarvest = TRUE` the module's own cut is the whole year's raster.
+
+To have another module apply the plan (e.g. `disturbanceApply_LandR`), set `writeDisturbanceTable = TRUE`,
+`applyHarvest = FALSE`, and `harvestPriority` below that module's apply priority.
+
+Fire and other disturbances are seen only through `appliedDisturbances` (or through the cell having no
+cohorts). A burn applied outside the disturbance table, e.g. by LandR's legacy burn-map path, leaves no
+row there: a burned cell that has cohorts again by its scheduled year is still planned. To skip such
+cells, the fire module must record its burns as applied rows of the disturbance table.
+
+### Preconditions for a project
+
+- **Live Python session.** The ws3 model lives in the Python session (`sim$.ws3fm`, a Python object, built
+  at the first `ws3Plan`), and the plan and the constraint helpers call into it. Do not cache this
+  module's events: a simList restored from the cache holds a dead Python reference. Leave `.useCache` unset
+  or `FALSE` for this module. Its init builds nothing, so other modules' cached inits never hold a Python
+  object of this module.
+- **Event-time inputs after their producers.** `standInventory`, `thlb`, `harvestConstraints` and
+  `appliedDisturbances` are read at event time only, so their producers' inits need not run first, but their
+  events must. Set `planPriority` after the event that builds `standInventory` in the plan year (and after
+  the curve update), and `harvestPriority` after the other planners' planned rows and before the module that
+  applies `disturbanceTable`.
+- **Fire through the disturbance table.** For the planned-row skips to see a fire, the fire must be
+  recorded as applied rows (`appliedDisturbances`); see above.
+
+### THLB and harvest constraints (`useThlb`, `useHarvestConstraints`)
+
+`harvestConstraints` is `list(zones, rules)`: `zones` a SpatRaster on the grid of `pixelGroupMap`, one named
+layer per zone (1 inside, NA outside), and `rules` a data.table with one row per rule (`ruleID`, `zoneLayer`,
+`type`, `minAge`, `maxShare`, `belowAge`, `rotationAge`; other columns are not used), read by column name.
+`thlb` is a SpatRaster on the same grid: cells where it is 1 are operable; NA, 0 and fractions below 1 are not.
+
+Each stand is split by the combination of zones its cells are in, which becomes a 4th ws3 theme. Cells outside
+the THLB are in the reserved zone `notThlb` (a rule zone may not use that name). The rules become native ws3
+constraints:
+
+| Rule type | In the ws3 model |
+|---|---|
+| `noHarvest` | the zone's stands are never operable for clearcut; they stay in the model and count in their zones' areas (as do stands outside the THLB) |
+| `minAge` | minimum operable age: the largest of `ws3MinHarvestAge` and the `minAge`/`rotationAge` of the stand's zones |
+| `rotation` | `rotationAge` counts as a minimum operable age, as `minAge` |
+| `maxShareBelowAge` | one LP row per rule and period: the zone's area younger than `belowAge` right after that period's harvest is at most `maxShare` × the zone's area (every stand of the zone in the model, harvestable or not) |
+| other types | stop the run, unless `skipUnsupportedConstraints = TRUE` drops them with a warning |
+
+- A zone whose young area is over its limit at the start of a period even with no harvest gets no harvest in
+  that period, and its share row is dropped for that period, so the problem stays feasible; a message says so.
+- Ages are in classes of the period length (floored): a minimum age is in effect rounded up to the next class,
+  and `belowAge` up to a multiple of the period length.
+- The share is measured at the start of each period, right after its harvest. Within the period it holds
+  for a zone whose rows are enforced in that period and the one before, as long as the allocation spreads
+  each period's cut evenly over its years.
+- With either parameter (as with `useStandInventory`) every planned cell counts as the mean true cell area
+  of the planned cells (`terra::cellSize(transform = TRUE)`), in the LP and in the spatial allocation, so the
+  two agree. Zone shares are therefore in effect cell-count shares × the mean true cell area: per-cell
+  variation is ignored, and on grids whose cell areas vary strongly the shares are approximate.
+- Across plans (with `useHarvestConstraints`), the module keeps its own clearcut history: each cell it cut
+  (its own cut with `applyHarvest = TRUE`, its planned rows with `writeDisturbanceTable = TRUE`) and the year
+  of that cut. At each plan, a cut cell that has no stand now (no cohorts, or no inventory row with age and
+  leading species) enters the model as a stand of its own development type: first theme
+  `cutNotRegenerated`, site quality and ecoregion `none`, a zero-volume curve, no clearcut operability, aged
+  the years since its cut (one stand per cut year), split by zone combination like any other stand. It
+  therefore counts in its zones' areas, in each share row's young area while younger than `belowAge`, and
+  in the over-the-limit check above, so the share caps hold across plans when nothing regenerates. A cut
+  cell that has a stand again is planned from that stand and leaves the history.
+- **Time since disturbance.** With `useStandInventory`, when `standInventory` has a `yearsSinceDisturbance`
+  column (e.g. from standInventory_LandR; NA = none recorded), a pixel counts as young for `maxShareBelowAge`
+  (the share rows and the over-the-limit check) by `min(age, yearsSinceDisturbance)`, not by its age: LandR
+  regenerates cohorts in batches at one age, so cohort age can understate how recently a stand was cut. Its
+  age still drives growth, yields and operability. In the model, the pixel's zone theme value carries the
+  difference as an offset (`"A+B~30"`: age class minus the age class of the time since disturbance), and
+  stands are split by it; once ws3 harvests the stratum, the offset no longer applies. NA, or a value not
+  below the age, means the age is used. Without the column, or without a `maxShareBelowAge` rule, nothing
+  changes. A cut cell back in the inventory is young by `min(age, yearsSinceDisturbance)` like any other
+  pixel; one with no inventory row is still aged from this module's cut (above).
+  - The young clock is in age classes of the period length, as ws3 treats every age (floored): with
+    10-year periods, a stand aged 34 disturbed 7 years ago has age class 30 and young clock 0 (offset 30);
+    one disturbed 15 years ago has young clock 10. It is exact when `belowAge` is a multiple of the period
+    length; otherwise `belowAge` is in effect rounded up to one, as for ages.
+  - Pixels outside every share-rule zone, and pixels whose young clock is already at least the largest
+    `belowAge`, get no offset (it could not change any result), so they add no development types.
+  - While this is active (the column, `useStandInventory` and a `maxShareBelowAge` rule), zone names may
+    not contain `~`, which marks the offset; otherwise they may.
+- ws3's spatial allocation cuts whole cells and allocates each development type and age separately, so
+  several strata in one zone can round up in the same year. A year's young area in a zone whose cap binds
+  can therefore exceed the cap: typically by under one cell per zone per year, but this is not a guaranteed
+  bound. Measure it with an independent zone-share check of the yearly cuts.
+- Zone layers must hold only 1 and NA (other values stop the run, naming the layer). Zone names may not be
+  `none` or contain `+` or `|` (nor `~` with the young clock, above); `notThlb` is reserved when `useThlb = TRUE`. At most 30 zone layers (the
+  rule zones, plus `notThlb` with `useThlb`), a limit of the zone-combination encoding.
+- A rule zone with no stand in the model, or whose minimum age is above the model's maximum age, is
+  reported by message.
 
 ## File Structure
 
@@ -59,7 +205,11 @@ biomass_ws3Harvest/
 ├── biomass_ws3Harvest.R     # SpaDES module definition + doEvent dispatcher
 └── R/
     ├── inventoryBridge.R    # buildWs3Inventory(): cohortData → WS3 area table
-    ├── harvestBridge.R      # applyClearcut(), applyHarvestSchedule()
+    ├── harvestBridge.R      # applyClearcut(), applyHarvestYear()
+    ├── plannedRows.R        # planned rows for disturbanceTable, and which planned cells to skip
+    ├── constraintInputs.R   # reads thlb and harvestConstraints; splits stands by zone combination
+    ├── cutHistory.R         # this module's cut cells, kept across plans for the zone shares
+    ├── ws3Constraints.R     # harvest-constraint rules inside the ws3 model
     └── actionDispatch.R     # extensible action registry (clearcut; partial cut slot ready)
 ```
 
