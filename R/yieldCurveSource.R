@@ -104,6 +104,30 @@ ws3KeyMap <- function(ids) {
   stats::setNames(key, ids)
 }
 
+# usableCurves(): `curves` (yieldCurvesToWs3()) without the curves that no stand uses (`used`: the
+# stands' curve IDs) and whose ID ws3 cannot hold (ws3CurveKeys()), or whose ws3 key is that of
+# another curve ID, used or kept (e.g. an unused "X|_|_" beside "X"). The dropped IDs are named in a
+# warning. Used IDs are not checked here (the plan checks them, and stops, before this).
+usableCurves <- function(curves, used) {
+  ids <- names(curves)
+  ok <- vapply(ids, function(i) !inherits(tryCatch(ws3CurveKeys(i, "yieldCurves"),
+                                                   error = function(e) e), "error"), logical(1))
+  ok[ids %in% used] <- TRUE
+  keys <- rep(NA_character_, length(ids))
+  keys[ok] <- vapply(ids[ok], function(i) tryCatch(ws3CurveKeys(i, "x", reserved = FALSE),
+                                                    error = function(e) NA_character_), "")
+  ## a key taken twice: the used IDs (then the first) keep it
+  pri <- order(!(ids %in% used), seq_along(ids))
+  clash <- logical(length(ids))
+  clash[pri] <- duplicated(keys[pri]) & !is.na(keys[pri]) & !(ids[pri] %in% used)
+  drop <- !ok | clash
+  if (any(drop))
+    warning("biomass_ws3Harvest: yieldCurves: ", sum(drop), " curve(s) no stand uses left out, as ",
+            "ws3 cannot hold their IDs or another ID has their ws3 key: ",
+            paste(head(ids[drop], 5), collapse = ", "), call. = FALSE)
+  curves[!drop]
+}
+
 # standCurveKeys(): each stand's curve key: its `curveID` with curveKeys = TRUE, otherwise
 # devTypeTupleKey() of its species, site quality and ecoregion (buildWs3Inventory()'s key)
 standCurveKeys <- function(stands, curveKeys = FALSE) {
@@ -136,7 +160,7 @@ standCurveKeys <- function(stands, curveKeys = FALSE) {
 resolveStandCurves <- function(stands, pixelArea, curves, action, curveKeys = FALSE,
                                fallbacks = integrationSchemas::curveFallbacksLandR) {
   st <- dominantCohort(stands)
-  st <- st[st$speciesCode != cutNotRegeneratedCode]
+  st <- st[!st$speciesCode %in% cutNotRegeneratedCode]   # (speciesCode may be NA on "yieldCurves")
   key <- standCurveKeys(st, curveKeys)
   area <- pixelArea$area_ha[match(st$pixelGroup, pixelArea$pixelGroup)]
   area[is.na(area)] <- 0

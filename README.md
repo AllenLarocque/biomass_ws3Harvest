@@ -24,8 +24,8 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `pixelGroupMap` | `SpatRaster` | `Biomass_core` |
 | `biomassMap` | `SpatRaster` | `Biomass_core` |
 | `species` | `data.table` | `Biomass_borealDataPrep` |
-| `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep`; not read when `curveSource = "yieldCurves"` |
-| `ws3YieldCurves` | named list | `biomass_yieldTablesWS3`; read when `curveSource = "ws3YieldCurves"` (the default) only: not needed with `"yieldCurves"` |
+| `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep`; with `curveSource = "yieldCurves"` optional, read with `cohortData` only for the stands' order |
+| `ws3YieldCurves` | named list | `biomass_yieldTablesWS3`; read when `curveSource = "ws3YieldCurves"` (the default), at every plan (the plan stops without it); not needed with `"yieldCurves"` |
 | `yieldCurves` | `data.table` | Optional; used only when `curveSource = "yieldCurves"`: the shared yield curves (`integrationSchemas` schema), one row per `curveID` and `age` |
 | `curveFallbacks` | `function` | Optional; used only when `missingCurveAction = "fallback"`: `function(curveID, available)` giving a missing curve's candidates in order (with an optional `"reason"` attribute), as `integrationSchemas::resolveCurves()` takes it. Absent (`NULL`): `integrationSchemas::curveFallbacksLandR` |
 | `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
@@ -144,24 +144,28 @@ stand whose key has no curve is left out of the plan with a warning.
 - `curveSource = "yieldCurves"` (needs `useStandInventory = TRUE`; the init stops otherwise): each stand's
   key is `standInventory$curveID`, from any curve provider (the LandR classifier, FEMIC, ...), and the curves
   come from the shared `yieldCurves` table (`volume` by `curveID` and `age`, `yieldCurvesToWs3()`).
-  `ws3YieldCurves` and `speciesEcoregion` are not read, so the curve module that makes `ws3YieldCurves` can
+  `ws3YieldCurves` is not read, so the curve module that makes `ws3YieldCurves` can
   be left out. The ws3 development types are created in the order of first appearance of `curveID` in the
   table, so a table written in the order of a `ws3YieldCurves` list, with an inventory classified by
   `integrationSchemas::classifyStandsLandR()`, gives the identical plan.
   - **Stands from the inventory alone** (`curveStandsFromInventory()`): `standID`, `pixelIndex`, `age` and
-    `curveID`, with `pixelGroupMap` for the cells. No site quality is binned and no cohort is looked up, so a
-    stand may span pixel groups of different ecoregions or site qualities, and its leading species need not
-    have a cohort. Every pixel of a stand must have one age and one `curveID` (the plan stops, naming the
-    stands). Only the stands' order is read from `cohortData` when present (`cohortGroupOrder()`: the
-    default path's order, which sets the zone stands' block IDs the spatial allocation shuffles), so
-    LandR-keyed plans are unchanged.
+    `curveID`, with `pixelGroupMap` for the cells. The planned pixels are those with `age` and `curveID`
+    (`leadingSpecies` may be NA; a pixel with age and leading species but no `curveID` stops). No site
+    quality is used and no cohort is looked up, so a stand may span pixel groups of different ecoregions or
+    site qualities, and its leading species need not have a cohort. Every pixel of a stand must have one
+    age and one `curveID` (the plan stops, naming the stands). Only the stands' order is read from
+    `cohortData` and `speciesEcoregion` when both are present (`planGroupOrder()`: the pixel-group order of
+    the default path's own binning call, which sets the zone stands' block IDs the spatial allocation
+    shuffles), so LandR-keyed plans are unchanged; without them, stands are ordered by pixel group.
   - **ws3 keys** (`ws3CurveKeys()`): a `curveID` of three non-empty `|`-separated parts is the key's three
     development-type themes, as today (`Pice_mar|high|E1`, FEMIC's `40|BWBS_AT+SW|M`); any other `curveID`
     is the first theme with `_` for the other two (`RSYC_123` becomes `RSYC_123|_|_`). The zone theme is
-    added after these as before. The plan stops, naming them, on curve IDs ws3 cannot hold: empty or NA,
+    added after these as before. The plan stops, naming them, on stands' curve IDs ws3 cannot hold: empty or NA,
     `|` in an ID that is not three parts, white space, a part `?` (ws3's mask wildcard), a first theme
     `cutNotRegenerated` (reserved), two IDs on one key (`X` and `X|_|_`), or two development types on one
-    `ws3.common.hash_dt()` value. Characters such as `+`, `.`, `-` and `~` are fine.
+    `ws3.common.hash_dt()` value. A curve of `yieldCurves` that no stand uses and whose ID ws3 cannot hold
+    (or whose key another ID has) is left out with a warning. Characters such as `+`, `.`, `-` and `~` are
+    fine.
 - `missingCurveAction = "fallback"`: `integrationSchemas::resolveCurves()` picks a curve for each missing
   key from the candidates of the `curveFallbacks` input (absent: `curveFallbacksLandR()`: another site
   quality, another ecoregion, the same species), else the curve with the most requested area, and the plan

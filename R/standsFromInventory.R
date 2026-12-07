@@ -39,8 +39,9 @@ checkStandInventory <- function(standInventory, year = NULL) {
 # (they are not planned). With `year`, the inventory must be for that year (checkStandInventory()).
 # Stops on pixelIndex outside 1..ncell(pixelGroupMap), duplicate pixelIndex, NA standID, and
 # planned pixels with no pixel group (NA or 0 in pixelGroupMap). With `curveID = TRUE` (curveSource
-# "yieldCurves"), the result also has the inventory's `curveID` (character), and a planned pixel
-# with NA curveID, or an inventory with no curveID column, stops.
+# "yieldCurves"), the result also has the inventory's `curveID` (character), the planned pixels are
+# those with age and curveID (leadingSpecies may be NA), and a pixel with age and leadingSpecies but
+# NA curveID, or an inventory with no curveID column, stops.
 inventoryPixels <- function(standInventory, pixelGroupMap, year = NULL, curveID = FALSE) {
   checkStandInventory(standInventory, year)
   if (isTRUE(curveID) && !"curveID" %in% names(standInventory))
@@ -56,9 +57,17 @@ inventoryPixels <- function(standInventory, pixelGroupMap, year = NULL, curveID 
     stop("standInventory: ", length(outside), " pixelIndex value(s) outside 1..", nCells,
          " (the cells of pixelGroupMap), e.g. ", paste(head(outside, 5), collapse = ", "))
   if (anyDuplicated(inv$pixelIndex)) stop("standInventory has duplicate pixelIndex values")
-  inv <- inv[!is.na(age) & !is.na(leadingSpecies)]
-  if (anyNA(inv$standID))
-    stop("standInventory: standID is NA where age and leadingSpecies are given")
+  if (isTRUE(curveID)) {
+    ## planned: age and curveID given (a classified pixel needs no leading species); a pixel with
+    ## age and leadingSpecies but no curveID is unclassified forest and stops below
+    inv <- inv[!is.na(age) & (!is.na(curveID) | !is.na(leadingSpecies))]
+    if (anyNA(inv$standID))
+      stop("standInventory: standID is NA where age and curveID (or leadingSpecies) are given")
+  } else {
+    inv <- inv[!is.na(age) & !is.na(leadingSpecies)]
+    if (anyNA(inv$standID))
+      stop("standInventory: standID is NA where age and leadingSpecies are given")
+  }
   if (isTRUE(curveID) && anyNA(inv$curveID))
     stop("standInventory: ", sum(is.na(inv$curveID)), " pixel(s) with age and leadingSpecies have ",
          "no curveID, e.g. pixelIndex ", paste(head(inv$pixelIndex[is.na(inv$curveID)], 5), collapse = ", "))
@@ -152,7 +161,6 @@ standsFromInventory <- function(standInventory, cohortData, pixelGroupMap) {
   inv[, `:=`(ecoregionGroup = top$ecoregionGroup[topRow], site_quality = top$site_quality[topRow])]
 
   # one age, species, ecoregion and site quality per stand; offenders looked up only on failure
-  nStands <- data.table::uniqueN(inv$blockID)
   checkOnePerStand(inv, c("age", "leadingSpecies", "ecoregionGroup", "site_quality"))
 
   # one row per stand: its first pixel's pixel group gives the cohort row
@@ -191,15 +199,15 @@ checkOnePerStand <- function(inv, cols) {
 #
 #   standInventory  data.table with a curveID column, or an inventoryPixels(curveID = TRUE) result
 #   pixelGroupMap   SpatRaster of pixel groups
-#   groupOrder      NULL, or pixel group IDs (cohortGroupOrder(cohortData)): the order of the stands
+#   groupOrder      NULL, or pixel group IDs (planGroupOrder()): the order of the stands
 #
 # One row per stand: `pixelGroup` the block ID, `age` the inventory's age, `curveID` the inventory's
 # curveID (its development type key), `speciesCode` its first pixel's leadingSpecies (not used as a
-# key), `ecoregionGroup` and `site_quality` NA, `B` 0 (so the stand-table helpers that pick a
+# key; NA allowed), `ecoregionGroup` and `site_quality` NA, `B` 0 (so the stand-table helpers that pick a
 # largest row, dominantCohort(), take the one row). A stand whose pixels have more than one age or
 # curveID stops, naming the stand IDs. Stands are in the order of their first pixel's pixel group in
 # `groupOrder` (pixel groups not in it after the others, by ID; all by ID when NULL), then by block
-# ID. With groupOrder = cohortGroupOrder(cohortData) that is the order standsFromInventory() gives
+# ID. With groupOrder = planGroupOrder(cohortData, speciesEcoregion) that is the order standsFromInventory() gives
 # on the default path, so the zone stands' block IDs, which the spatial allocation shuffles, are
 # the same as there and LandR-keyed plans are unchanged. Attribute "standLookup" as above.
 curveStandsFromInventory <- function(standInventory, pixelGroupMap, groupOrder = NULL) {
@@ -224,14 +232,17 @@ curveStandsFromInventory <- function(standInventory, pixelGroupMap, groupOrder =
   stands[]
 }
 
-# cohortGroupOrder(): the pixel group IDs of cohortData in the order the default path's stand
-# table has them: of their first row in cohortData sorted by speciesCode then ecoregionGroup, the
-# order binSiteQuality()'s merges leave the cohorts in. NULL when cohortData is NULL or lacks these
-# columns. Only the order of the stands is read from the cohorts (see curveStandsFromInventory()).
-cohortGroupOrder <- function(cohortData) {
-  if (is.null(cohortData) || !all(c("pixelGroup", "speciesCode", "ecoregionGroup") %in% names(cohortData)))
-    return(NULL)
-  unique(cohortData[order(speciesCode, ecoregionGroup), pixelGroup])
+# planGroupOrder(): the pixel group IDs in the order the default path's stand table has them: the
+# order of their first row in binPlanCohorts(cohortData, speciesEcoregion), the very call the
+# default path bins with (its merges sort the cohorts, NA keys and column types included). Only that
+# order is used (the site qualities are not), so binSiteQuality()'s warning on unmatched ecoregions
+# is muffled. NULL when cohortData or speciesEcoregion is NULL: the stands are then ordered by the
+# inventory alone (pixel group, block ID).
+planGroupOrder <- function(cohortData, speciesEcoregion) {
+  if (is.null(cohortData) || is.null(speciesEcoregion)) return(NULL)
+  binned <- withCallingHandlers(binPlanCohorts(cohortData, speciesEcoregion),
+    warning = function(w) if (grepl("^binSiteQuality:", conditionMessage(w))) invokeRestart("muffleWarning"))
+  unique(binned$pixelGroup)
 }
 
 # ws3StandArea(): forested area per stand for the inventory path, data.table(pixelGroup, area_ha)

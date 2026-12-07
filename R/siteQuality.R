@@ -6,6 +6,16 @@
 # consumer must bin it the same way; tests/testthat/test-noSiblingSource.R checks that this copy's
 # formals and body are identical to the package's.
 
+# binPlanCohorts(): the cohorts as the plan bins them (curveSource "ws3YieldCurves"): site quality
+# from each cohort's maxANPP over its species' largest maxANPP across ecoregions, in bins 0.33 and
+# 0.67. The pixel groups' order in the result is also the stands' order on the "yieldCurves" path
+# (planGroupOrder()), so both paths call this one function.
+binPlanCohorts <- function(cohortData, speciesEcoregion) {
+  speciesMaxANPP <- speciesEcoregion[, list(globalMaxANPP = max(maxANPP, na.rm = TRUE)),
+                                     by = speciesCode]
+  binSiteQuality(cohortData, speciesEcoregion, speciesMaxANPP, bins = c(0.33, 0.67))
+}
+
 binSiteQuality <- function(cohortData, speciesEcoregion, speciesMaxANPP,
                            bins = c(0.33, 0.67)) {
   cd <- copy(cohortData)
