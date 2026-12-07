@@ -77,26 +77,98 @@ test_that("checkCurveSource() takes the allowed values; yieldCurves needs useSta
   expect_error(checkCurveSource("ws3YieldCurves", "drop", TRUE), "missingCurveAction must be one of")
 })
 
-test_that("standsFromInventory(curveID = TRUE) carries curveID, and stops on a stand with two", {
+test_that("curveStandsFromInventory() builds the stands from the inventory alone, in the default path's order", {
   L <- toyLandscape()
   speciesMaxANPP <- L$speciesEcoregion[, list(globalMaxANPP = max(maxANPP)), by = speciesCode]
   cd <- binSiteQuality(L$cohortData, L$speciesEcoregion, speciesMaxANPP)
   inv <- ycInventory(L$cohortData, L$pixelGroupMap, 2011)
   plain <- standsFromInventory(inv, cd, L$pixelGroupMap)
-  expect_false("curveID" %in% names(plain))   # the default: no change to the stand table
-  st <- standsFromInventory(inv, cd, L$pixelGroupMap, curveID = TRUE)
-  ## stands in the order of their pixel group's first row in the binned cohorts (2, 4, 1, 3)
+  st <- curveStandsFromInventory(inv, L$pixelGroupMap,
+                                 groupOrder = planGroupOrder(L$cohortData, L$speciesEcoregion))
+  ## with the cohorts' order: the stands of the default path (2, 4, 1, 3), with their ages
+  expect_identical(st$pixelGroup, plain$pixelGroup)
   expect_identical(st$pixelGroup, c(2L, 4L, 1L, 3L))
+  expect_equal(st$age, plain$age)
   expect_identical(st$curveID, c("Pice_gla|high|E1", "Pice_gla|high|E1", "Pice_mar|high|E1",
                                  "Pice_mar|high|E1"))
-  expect_identical(st[, -"curveID"], plain)
+  expect_identical(attr(st, "standLookup"), attr(plain, "standLookup")[match(st$pixelGroup, blockID)])
+  ## no ecoregion or site quality: the key is the curveID
+  expect_true(all(is.na(st$ecoregionGroup)) && all(is.na(st$site_quality)))
+  ## without an order: by pixel group, then block ID
+  expect_identical(curveStandsFromInventory(inv, L$pixelGroupMap)$pixelGroup, 1:4)
+  ## no cohort is looked up: a leading species with no cohort, and a stand across pixel groups of
+  ## different ecoregions, are fine
+  odd <- data.table::copy(inv)[, leadingSpecies := "Abie_bal"][pixelIndex > 50L, standID := 1L]
+  st2 <- curveStandsFromInventory(odd[pixelIndex <= 25L | pixelIndex > 50L & pixelIndex <= 75L][
+    , `:=`(age = 60, curveID = "RSYC_1")], L$pixelGroupMap)
+  expect_identical(nrow(st2), 1L)
+  expect_identical(st2$curveID, "RSYC_1")
+  ## a stand with two curveIDs, or two ages, stops, naming it
   two <- data.table::copy(inv)[pixelIndex %in% c(3L, 60L), curveID := "Pice_mar|med|E1"]
-  expect_error(standsFromInventory(two, cd, L$pixelGroupMap, curveID = TRUE),
-               "stand\\(s\\) 1, 3 have more than one curveID")
-  expect_error(standsFromInventory(inv[, -"curveID"], cd, L$pixelGroupMap, curveID = TRUE),
-               "no curveID column")
-  expect_error(standsFromInventory(data.table::copy(inv)[5L, curveID := NA], cd, L$pixelGroupMap,
-                                   curveID = TRUE), "1 pixel\\(s\\) with age and leadingSpecies have no curveID")
+  expect_error(curveStandsFromInventory(two, L$pixelGroupMap), "stand\\(s\\) 1, 3 have more than one curveID")
+  old <- data.table::copy(inv)[pixelIndex == 3L, age := 99]
+  expect_error(curveStandsFromInventory(old, L$pixelGroupMap), "stand\\(s\\) 1 have more than one age")
+  expect_error(curveStandsFromInventory(inv[, -"curveID"], L$pixelGroupMap), "no curveID column")
+  expect_error(curveStandsFromInventory(data.table::copy(inv)[5L, curveID := NA], L$pixelGroupMap),
+               "1 pixel\\(s\\) with age and leadingSpecies have no curveID")
+  ## an empty inventory: no stands
+  empty <- curveStandsFromInventory(inv[0], L$pixelGroupMap)
+  expect_identical(nrow(empty), 0L)
+  expect_true("curveID" %in% names(empty))
+})
+
+test_that("planGroupOrder() is the pixel-group order of the default path's binning", {
+  set.seed(11)
+  for (it in 1:50) {
+    n <- sample(5:40, 1)
+    eco <- sample(c("E2", "E1", "10_3", "9", NA), n, TRUE)
+    sp <- sample(c("Pice_mar", "Abie_bal", "Betu_pap"), n, TRUE)
+    cd <- data.table(pixelGroup = sample(1:15, n, TRUE), speciesCode = sp, ecoregionGroup = eco,
+                     age = 10L, B = 1L)
+    se <- unique(cd[!is.na(ecoregionGroup), list(speciesCode, ecoregionGroup)])[, maxANPP := runif(.N)]
+    ## factors with levels out of alphabetical order on one side only
+    if (it %% 2) cd[, `:=`(speciesCode = factor(speciesCode, levels = sample(unique(speciesCode))),
+                           ecoregionGroup = factor(ecoregionGroup, levels = sample(unique(na.omit(ecoregionGroup)))))]
+    if (it %% 3 == 0) se[, ecoregionGroup := factor(ecoregionGroup)]
+    smax <- se[, list(globalMaxANPP = max(maxANPP)), by = speciesCode]
+    ref <- unique(suppressWarnings(binSiteQuality(cd, se, smax, bins = c(0.33, 0.67)))$pixelGroup)
+    expect_identical(planGroupOrder(cd, se), ref)
+  }
+  ## the two cases a re-implemented sort got wrong: NA ecoregion, and factor levels out of order
+  L <- toyLandscape()
+  cdNA <- rbind(L$cohortData, data.table(pixelGroup = c(1L, 3L), speciesCode = "Abie_bal",
+                                         ecoregionGroup = c(NA, "E1"), age = 20L, B = 10L))
+  expect_identical(planGroupOrder(cdNA, L$speciesEcoregion), c(1L, 3L, 2L, 4L))
+  expect_false(identical(unique(cdNA[order(speciesCode, ecoregionGroup), pixelGroup]), c(1L, 3L, 2L, 4L)))
+  cdF <- data.table::copy(L$cohortData)[, speciesCode := factor(speciesCode, levels = c("Pice_mar", "Pice_gla"))]
+  expect_identical(planGroupOrder(cdF, L$speciesEcoregion), c(2L, 4L, 1L, 3L))
+  expect_false(identical(unique(cdF[order(speciesCode, ecoregionGroup), pixelGroup]), c(2L, 4L, 1L, 3L)))
+  ## only the keys reach the call: a maxANPP column in cohortData, or none in speciesEcoregion, is fine
+  cdM <- data.table::copy(cdNA)[, maxANPP := 50]
+  expect_identical(planGroupOrder(cdM, L$speciesEcoregion), c(1L, 3L, 2L, 4L))
+  expect_identical(planGroupOrder(cdNA, L$speciesEcoregion[, -"maxANPP"]), c(1L, 3L, 2L, 4L))
+  expect_null(planGroupOrder(cdNA[, -"ecoregionGroup"], L$speciesEcoregion))
+  expect_null(planGroupOrder(NULL, L$speciesEcoregion))
+  expect_null(planGroupOrder(L$cohortData, NULL))
+})
+
+test_that("inventoryPixels(curveID = TRUE) plans pixels with age and curveID, leadingSpecies or not", {
+  L <- toyLandscape()
+  inv <- ycInventory(L$cohortData, L$pixelGroupMap, 2011)
+  inv[pixelIndex %in% 1:5, leadingSpecies := NA]                         # classified, no species
+  inv[pixelIndex %in% 6:7, `:=`(leadingSpecies = NA, curveID = NA)]      # unclassified, no species
+  px <- inventoryPixels(inv, L$pixelGroupMap, curveID = TRUE)
+  expect_identical(nrow(px), 98L)
+  expect_true(all(1:5 %in% px$pixelIndex))
+  ## the default path keeps its rule: no leading species, not planned
+  expect_identical(nrow(inventoryPixels(inv, L$pixelGroupMap)), 93L)
+  st <- curveStandsFromInventory(px, L$pixelGroupMap)
+  expect_identical(nrow(st), 4L)
+  ## a stand whose first pixel has no leading species: speciesCode NA, still resolved
+  expect_true(is.na(st$speciesCode[st$pixelGroup == 1L]))
+  st[, .standID := pixelGroup]
+  res <- resolveStandCurves(st, data.table(pixelGroup = 1:4, area_ha = 25), list(), "skip", curveKeys = TRUE)
+  expect_identical(sum(res$missing$nStands), 4L)
 })
 
 test_that("buildWs3Inventory(curveKeys = TRUE) keys development types by curveID; otherwise it is ignored", {
@@ -112,10 +184,65 @@ test_that("buildWs3Inventory(curveKeys = TRUE) keys development types by curveID
   expect_error(buildWs3Inventory(st[, -"curveID"], area, periodLength = 10L, curveKeys = TRUE))
 })
 
-test_that("checkCurveThemes() wants three '|'-separated parts", {
-  expect_true(checkCurveThemes(c("a|b|c", "d|e|f"), "x"))
-  expect_error(checkCurveThemes(c("a|b|c", "RSYC_12", "a||c"), "yieldCurves"),
-               "yieldCurves: curve ID\\(s\\) RSYC_12, a\\|\\|c are not three")
+test_that("usableCurves() leaves out unused curves whose IDs ws3 cannot hold, with a warning", {
+  cv <- function() data.frame(age = 0:1, vol_m3ha = 0:1)
+  curves <- list("RSYC_1" = cv(), "bad id" = cv(), "RSYC_1|_|_" = cv(), "a|b" = cv(),
+                 "cutNotRegenerated|none|none" = cv(), "RSYC_2" = cv())
+  expect_warning(out <- usableCurves(curves, used = "RSYC_1"),
+                 "4 curve\\(s\\) no stand uses left out.*bad id, RSYC_1\\|_\\|_, a\\|b, cutNotRegenerated")
+  expect_identical(names(out), c("RSYC_1", "RSYC_2"))
+  ## the used one of two IDs on one key is kept, whatever the table order
+  expect_warning(out <- usableCurves(curves[c(3, 1)], used = "RSYC_1"), "RSYC_1\\|_\\|_")
+  expect_identical(names(out), "RSYC_1")
+  ## a used ID whose curve is missing still owns its key: an unused alias of it is left out
+  expect_warning(out <- usableCurves(curves[c(3, 6)], used = c("RSYC_1", "RSYC_2")), "RSYC_1\\|_\\|_")
+  expect_identical(names(out), "RSYC_2")
+  expect_silent(out <- usableCurves(curves[c(1, 6)], used = character()))
+  expect_identical(names(out), c("RSYC_1", "RSYC_2"))
+})
+
+test_that("ws3CurveKeys(): three-part IDs as they are, others (ID, _, _); stops on what ws3 cannot hold", {
+  expect_identical(ws3CurveKeys(c("Pice_mar|high|E1", "40|BWBS_AT+SW|M", "RSYC_123", "a.b-c~d"), "x"),
+                   c("Pice_mar|high|E1", "40|BWBS_AT+SW|M", "RSYC_123|_|_", "a.b-c~d|_|_"))
+  expect_identical(ws3CurveKeys(character(), "x"), character())
+  expect_error(ws3CurveKeys(c("a|b", "a||c", "a|b|c|d", "|b|c"), "yieldCurves"),
+               "yieldCurves: curve ID\\(s\\) a\\|b, a\\|\\|c, a\\|b\\|c\\|d, \\|b\\|c contain '\\|'")
+  expect_error(ws3CurveKeys(c("a b|c|d", "RSYC\t1"), "x"), "white space")
+  expect_error(ws3CurveKeys(c("?|b|c", "?"), "x"), "'\\?'")
+  expect_error(ws3CurveKeys(c("ok", NA), "x"), "empty or NA")
+  expect_error(ws3CurveKeys("", "x"), "empty or NA")
+  ## the cut-not-regenerated development type's first theme is reserved
+  expect_error(ws3CurveKeys(c("cutNotRegenerated|none|none", "cutNotRegenerated"), "standInventory"),
+               "reserved")
+  expect_identical(ws3CurveKeys(cutNotRegeneratedKey(), "x", reserved = FALSE), cutNotRegeneratedKey())
+  ## two IDs on one key stop
+  expect_identical(ws3KeyMap(c("RSYC_1", "a|b|c")), c(RSYC_1 = "RSYC_1|_|_", "a|b|c" = "a|b|c"))
+  expect_error(ws3KeyMap(c("X", "X|_|_")), "X and X\\|_\\|_ would both be ws3 key X\\|_\\|_")
+})
+
+test_that("resolveStandCurves() uses the fallbacks given, and with \"stop\" returns the report and the error", {
+  st <- data.table(pixelGroup = 1:3, speciesCode = "x", ecoregionGroup = NA_character_,
+                   site_quality = NA_character_, age = 60, B = 0, curveID = c("RSYC_1", "RSYC_2", "RSYC_9"),
+                   .standID = 11:13)
+  area <- data.table(pixelGroup = 1:3, area_ha = c(1, 2, 4))
+  curves <- list(RSYC_1 = data.frame(age = 0:1, vol_m3ha = c(0, 1)),
+                 RSYC_2 = data.frame(age = 0:1, vol_m3ha = c(0, 2)))
+  mine <- function(curveID, available) structure("RSYC_1", reason = "mine")
+  fb <- resolveStandCurves(st, area, curves, "fallback", curveKeys = TRUE, fallbacks = mine)
+  expect_identical(fb$missing$usedCurveID, "RSYC_1")
+  expect_identical(fb$missing$reason, "mine")
+  expect_identical(fb$curves$RSYC_9, curves$RSYC_1)
+  expect_null(fb$stopMessage)
+  ## the default fallbacks (curveFallbacksLandR) find nothing for these IDs: the generic curve
+  gen <- resolveStandCurves(st, area, curves, "fallback", curveKeys = TRUE)
+  expect_identical(gen$missing$reason, "generic")
+  stp <- resolveStandCurves(st, area, curves, "stop", curveKeys = TRUE)
+  expect_identical(stp$missing$curveID, "RSYC_9")
+  expect_identical(stp$missing$reason, "stopped")
+  expect_identical(stp$missing$exampleStandIDs, "13")
+  expect_match(stp$stopMessage, "yield curves missing for 1 curve ID\\(s\\): RSYC_9")
+  expect_identical(stp$curves, curves)
+  expect_null(resolveStandCurves(st[1:2], area, curves, "stop", curveKeys = TRUE)$stopMessage)
 })
 
 ## ── module (needs ws3) ──────────────────────────────────────────────────────
@@ -127,7 +254,7 @@ test_that("curveSource and missingCurveAction are declared, with today's behavio
   expect_identical(prm$default[[match("curveSource", prm$paramName)]], "ws3YieldCurves")
   expect_identical(prm$default[[match("missingCurveAction", prm$paramName)]], "skip")
   expect_true("yieldCurves" %in% md$inputObjects$objectName)
-  expect_true(any(grepl("integrationSchemas@0133850", unlist(md$reqdPkgs), fixed = TRUE)))
+  expect_true(any(grepl("integrationSchemas@10e542c", unlist(md$reqdPkgs), fixed = TRUE)))
 })
 
 test_that("curveSource = \"yieldCurves\" with useStandInventory = FALSE stops at init", {
@@ -395,4 +522,265 @@ test_that("every stand losing its curve at a later plan (skip) plans no harvest,
   rep <- data.table::fread(missingCurvesFile(run$outputPath, 2021))
   expect_setequal(rep$curveID, c("Pice_mar|high|E1", "Pice_gla|high|E1"))
   expect_true(all(rep$reason == "skipped"))
+})
+
+## ── provider-agnostic curveSource "yieldCurves" (plan 2, task 3) ────────────
+
+## `inv` with its curveIDs renamed by `map` (named character: old ID -> new ID)
+relabel <- function(inv, map) {
+  inv <- data.table::copy(inv)
+  inv[, curveID := unname(map[curveID])]
+  inv
+}
+## `curves` (a ws3YieldCurves-style list) renamed by `map`
+relabelCurves <- function(curves, map) stats::setNames(curves, unname(map[names(curves)]))
+
+## a ycRun() whose inventories (2011 and 2021) carry curveIDs renamed by `map`, with the toy's curves
+## under the new names, and neither ws3YieldCurves nor speciesEcoregion in the simulation
+mappedRun <- function(map, moduleParams = list(), objects = list(), end = 2021, ...) {
+  L <- toyLandscape()
+  inv <- relabel(ycInventory(L$cohortData, L$pixelGroupMap, 2011), map)
+  toyRun(modifyList(list(useStandInventory = TRUE, curveSource = "yieldCurves"), moduleParams),
+         objects = c(list(standInventory = inv, yieldCurves = ycTable(relabelCurves(L$ws3YieldCurves, map)),
+                          ws3YieldCurves = NULL, speciesEcoregion = NULL), objects),
+         pauseAt = if (end > 2020) 2020 else NULL, end = end,
+         between = function(sim) {
+           sim$standInventory <- relabel(ycInventory(sim$cohortData, sim$pixelGroupMap, 2021), map)
+           sim
+         }, ...)
+}
+
+dtKeysOf <- function(fm) vapply(reticulate::py_to_r(reticulate::py_eval(
+  "lambda fm: ['|'.join(k) for k in fm.dtypes.keys()]")(fm)), identity, "")
+
+test_that("one-part curveIDs (RSYC_123 style) plan and harvest, as the same curves under LandR keys do", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  prm <- list(writeDisturbanceTable = TRUE)
+  ref <- ycRun(c(prm, list(curveSource = "yieldCurves")), objects = list(yieldCurves = ycTable(L$ws3YieldCurves)))
+  map <- c("Pice_mar|high|E1" = "RSYC_123", "Pice_gla|high|E1" = "RSYC_7")
+  run <- mappedRun(map, prm)
+  expect_gt(length(run$cuts[["2011"]]), 0)
+  expect_gt(length(run$cuts[["2021"]]), 0)
+  expect_setequal(dtKeysOf(run$sim$.ws3fm), c("RSYC_123|_|_", "RSYC_7|_|_"))
+  expect_identical(toyRunState(run), toyRunState(ref))
+  expect_identical(run$sim$disturbanceTable, ref$sim$disturbanceTable)
+  expect_false(any(file.exists(missingCurvesFile(run$outputPath, c(2011, 2021)))))
+})
+
+test_that("FEMIC-style curveIDs plan with zones and cut-not-regenerated stands, as LandR keys do", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  v <- rep(NA_real_, 100); v[51:100] <- 1
+  hc <- list(zones = terra::setValues(terra::rast(L$pixelGroupMap), v),
+             rules = data.table(ruleID = "z:share", zoneLayer = "z", type = "maxShareBelowAge",
+                                minAge = NA_real_, maxShare = 0.2, belowAge = 20, rotationAge = NA_real_))
+  names(hc$zones) <- "z"
+  prm <- list(useHarvestConstraints = TRUE, writeDisturbanceTable = TRUE)
+  ref <- ycRun(c(prm, list(curveSource = "yieldCurves")),
+               objects = list(harvestConstraints = hc, yieldCurves = ycTable(L$ws3YieldCurves)))
+  map <- c("Pice_mar|high|E1" = "40|BWBS_AT+SW|M", "Pice_gla|high|E1" = "40|BWBS_SW|G")
+  run <- mappedRun(map, prm, objects = list(harvestConstraints = hc))
+  keys <- dtKeysOf(run$sim$.ws3fm)
+  expect_true(all(c("40|BWBS_AT+SW|M|none", "40|BWBS_SW|G|z") %in% keys))
+  expect_true(any(startsWith(keys, "cutNotRegenerated|none|none|")))
+  expect_gt(length(run$cuts[["2021"]]), 0)
+  expect_identical(toyRunState(run), toyRunState(ref))
+  expect_identical(run$sim$disturbanceTable, ref$sim$disturbanceTable)
+})
+
+test_that("one curveID across pixel groups whose LandR site qualities differ plans", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  ## pixel group 3 (Pice_mar) in ecoregion E2, where Pice_mar's maxANPP gives site quality "low"
+  cd <- data.table::copy(L$cohortData)[pixelGroup == 3L, ecoregionGroup := "E2"]
+  se <- rbind(L$speciesEcoregion, data.table(speciesCode = "Pice_mar", ecoregionGroup = "E2", maxANPP = 10))
+  ## one stand (1) over pixel groups 1 and 3, one age and one curveID
+  inv <- ycInventory(cd, L$pixelGroupMap, 2011, speciesEcoregion = se)
+  inv[pixelIndex > 50L & pixelIndex <= 75L, `:=`(standID = 1L)]
+  inv[standID == 1L, `:=`(age = 60, curveID = "RSYC_1")]
+  inv[standID != 1L, curveID := "RSYC_2"]
+  curves <- list(RSYC_1 = L$ws3YieldCurves[["Pice_mar|high|E1"]], RSYC_2 = L$ws3YieldCurves[["Pice_gla|high|E1"]])
+  run <- toyRun(list(useStandInventory = TRUE, curveSource = "yieldCurves"),
+                objects = list(cohortData = cd, speciesEcoregion = se, standInventory = inv,
+                               yieldCurves = ycTable(curves)), end = 2011)
+  expect_equal(lpForestArea(run$sim$.ws3fm), 100 * toyCellArea(), tolerance = 1e-9)
+  expect_gt(length(run$cuts[["2011"]]), 0)
+  ## the cohort-keyed path stops on that stand, as before
+  expect_error(toyRun(list(useStandInventory = TRUE),
+                      objects = list(cohortData = cd, speciesEcoregion = se, standInventory = inv),
+                      end = 2011),
+               "stand\\(s\\) 1 have more than one ecoregionGroup")
+})
+
+test_that("a supplied curveFallbacks is the one used, and must be a function", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  ## defined at the top level (as a package's or global.R's function is): SpaDES warns about a
+  ## function in the simList that carries a local environment
+  mine <- function(curveID, available) structure("Pice_mar|high|E1", reason = "provider rule")
+  environment(mine) <- globalenv()
+  run <- ycRun(list(curveSource = "yieldCurves", missingCurveAction = "fallback"),
+               objects = list(yieldCurves = ycTable(renamedCurves()), curveFallbacks = mine), end = 2011)
+  rep <- data.table::fread(missingCurvesFile(run$outputPath, 2011))
+  expect_identical(rep$curveID, "Pice_gla|high|E1")
+  expect_identical(rep$usedCurveID, "Pice_mar|high|E1")   # curveFallbacksLandR would give Pice_gla|med|E1
+  expect_identical(rep$reason, "provider rule")
+  expect_equal(modelVol(run$sim$.ws3fm, "Pice_gla|high|E1", 100),
+               modelVol(run$sim$.ws3fm, "Pice_mar|high|E1", 100))
+  ## with one-part IDs too
+  map <- c("Pice_mar|high|E1" = "RSYC_1", "Pice_gla|high|E1" = "RSYC_2")
+  L <- toyLandscape()
+  pick1 <- function(curveID, available) structure("RSYC_1", reason = "same stratum")
+  environment(pick1) <- globalenv()
+  run2 <- mappedRun(map, list(missingCurveAction = "fallback"),
+                    objects = list(yieldCurves = ycTable(list(RSYC_1 = L$ws3YieldCurves[["Pice_mar|high|E1"]])),
+                                   curveFallbacks = pick1), end = 2011)
+  rep2 <- data.table::fread(missingCurvesFile(run2$outputPath, 2011))
+  expect_identical(rep2$curveID, "RSYC_2")
+  expect_identical(rep2$usedCurveID, "RSYC_1")
+  expect_identical(rep2$reason, "same stratum")
+  expect_true("RSYC_2|_|_" %in% dtKeysOf(run2$sim$.ws3fm))
+  ## not a function: the plan stops
+  expect_error(ycRun(list(curveSource = "yieldCurves", missingCurveAction = "fallback"),
+                     objects = list(yieldCurves = ycTable(renamedCurves()), curveFallbacks = "nearest"),
+                     end = 2011),
+               "curveFallbacks must be a function")
+})
+
+test_that("missingCurveAction = \"stop\" writes the missing-curve report, then stops", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  out <- tempfile("bwhOut")
+  expect_error(ycRun(list(curveSource = "yieldCurves", missingCurveAction = "stop"),
+                     objects = list(yieldCurves = ycTable(renamedCurves())), end = 2011, outputPath = out),
+               "year 2011: yield curves missing for 1 curve ID\\(s\\): Pice_gla\\|high\\|E1")
+  rep <- data.table::fread(missingCurvesFile(out, 2011), colClasses = list(character = "exampleStandIDs"))
+  expect_identical(rep$curveID, "Pice_gla|high|E1")
+  expect_identical(rep$reason, "stopped")
+  expect_identical(rep$exampleStandIDs, "2 4")
+  ## and with ws3YieldCurves (keys from the cohorts)
+  out2 <- tempfile("bwhOut")
+  expect_error(toyRun(list(missingCurveAction = "stop"), objects = list(ws3YieldCurves = renamedCurves()),
+                      end = 2011, outputPath = out2), "yield curves missing")
+  expect_identical(data.table::fread(missingCurvesFile(out2, 2011))$curveID, "Pice_gla|high|E1")
+})
+
+test_that("curveIDs ws3 cannot hold stop the plan, naming them", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  map <- c("Pice_mar|high|E1" = "RSYC 1", "Pice_gla|high|E1" = "RSYC_2")
+  expect_error(mappedRun(map, end = 2011), "standInventory: curve ID\\(s\\) RSYC 1 contain white space")
+  map <- c("Pice_mar|high|E1" = "a|b", "Pice_gla|high|E1" = "RSYC_2")
+  expect_error(mappedRun(map, end = 2011), "curve ID\\(s\\) a\\|b contain '\\|'")
+})
+
+## ── fix round 1 (task 3) ────────────────────────────────────────────────────
+
+## band 3 (block IDs) of a run's inventory raster for `year`
+blockBand <- function(run, year) terra::values(terra::rast(file.path(run$outputPath, "harvest",
+  sprintf("inventory_%d.tif", year)))[[3]], mat = FALSE)
+
+## with zones, cohorts whose binning order a plain sort gets wrong: the yieldCurves path numbers the
+## zone blocks, and plans, as the ws3YieldCurves path does
+for (case in c("NA ecoregion", "factor levels")) local({
+  case <- case
+  test_that(paste0("yieldCurves numbers zone blocks as the default path (", case, ")"), {
+    skip_if_not_installed("SpaDES.core")
+    skip_if_no_ws3_105()
+    L <- toyLandscape()
+    cd <- if (case == "NA ecoregion")
+      rbind(L$cohortData, data.table(pixelGroup = c(1L, 3L), speciesCode = "Abie_bal",
+                                     ecoregionGroup = c(NA, "E1"), age = 20L, B = 10L)) else
+      data.table::copy(L$cohortData)[, speciesCode := factor(speciesCode, levels = c("Pice_mar", "Pice_gla"))]
+    hc <- list(zones = terra::setValues(terra::rast(L$pixelGroupMap), 1),
+               rules = data.table(ruleID = "z:share", zoneLayer = "z", type = "maxShareBelowAge",
+                                  minAge = NA_real_, maxShare = 0.3, belowAge = 20, rotationAge = NA_real_))
+    names(hc$zones) <- "z"
+    inv <- suppressWarnings(ycInventory(cd, L$pixelGroupMap, 2011))   # the classifier's NA-ecoregion warning
+    prm <- list(useStandInventory = TRUE, useHarvestConstraints = TRUE, writeDisturbanceTable = TRUE)
+    allow <- "unrecognised ecoregion"
+    ref <- toyRun(prm, objects = list(cohortData = cd, standInventory = inv, harvestConstraints = hc),
+                  end = 2011, allowWarnings = allow)
+    run <- toyRun(c(prm, list(curveSource = "yieldCurves")),
+                  objects = list(cohortData = cd, standInventory = inv, harvestConstraints = hc,
+                                 yieldCurves = ycTable(L$ws3YieldCurves)), end = 2011)
+    expect_identical(blockBand(run, 2011), blockBand(ref, 2011))
+    expect_gt(length(ref$cuts[["2011"]]), 0)
+    expect_identical(toyRunState(run), toyRunState(ref))
+    expect_identical(run$sim$disturbanceTable, ref$sim$disturbanceTable)
+  })
+})
+
+test_that("a pixel with age and curveID but no leading species is planned", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  inv <- ycInventory(L$cohortData, L$pixelGroupMap, 2011)[standID == 4L, leadingSpecies := NA]
+  run <- toyRun(list(useStandInventory = TRUE, curveSource = "yieldCurves"),
+                objects = list(standInventory = inv, yieldCurves = ycTable(L$ws3YieldCurves)), end = 2011)
+  expect_equal(lpForestArea(run$sim$.ws3fm), 100 * toyCellArea(), tolerance = 1e-9)
+})
+
+test_that("the default path stops when ws3YieldCurves is missing at a plan, rather than reuse old curves", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  expect_error(toyRun(objects = list(ws3YieldCurves = NULL), end = 2011),
+               "year 2011: ws3YieldCurves is not supplied")
+  expect_error(toyRun(end = 2021, pauseAt = 2020, between = function(sim) {
+    sim$ws3YieldCurves <- NULL
+    sim
+  }), "year 2021: ws3YieldCurves is not supplied")
+})
+
+test_that("an unusable curve ID in yieldCurves that no stand uses is left out with a warning", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  map <- c("Pice_mar|high|E1" = "RSYC_1", "Pice_gla|high|E1" = "RSYC_2")
+  L <- toyLandscape()
+  extra <- list("odd id" = L$ws3YieldCurves[[1]], "RSYC_1|_|_" = L$ws3YieldCurves[[1]])
+  run <- mappedRun(map, objects = list(yieldCurves = ycTable(c(relabelCurves(L$ws3YieldCurves, map), extra))),
+                   end = 2011, allowWarnings = "no stand uses left out")
+  expect_true(any(grepl("2 curve\\(s\\) no stand uses left out.*odd id, RSYC_1\\|_\\|_", run$warnings)))
+  expect_setequal(dtKeysOf(run$sim$.ws3fm), c("RSYC_1|_|_", "RSYC_2|_|_"))
+  expect_gt(length(run$cuts[["2011"]]), 0)
+})
+
+## ── fix round 2 (task 3) ────────────────────────────────────────────────────
+
+test_that("a cohortData with a maxANPP column does not stop the yieldCurves path, nor change its plan", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  prm <- list(curveSource = "yieldCurves")
+  ref <- ycRun(prm, objects = list(yieldCurves = ycTable(L$ws3YieldCurves)), end = 2011)
+  cd <- data.table::copy(L$cohortData)[, maxANPP := 100]
+  run <- ycRun(prm, objects = list(yieldCurves = ycTable(L$ws3YieldCurves), cohortData = cd), end = 2011)
+  expect_gt(length(run$cuts[["2011"]]), 0)
+  expect_identical(run$cuts, ref$cuts)
+  expect_identical(toyRunState(run)$ws3HarvestSchedule, toyRunState(ref)$ws3HarvestSchedule)
+})
+
+test_that("an unused alias of a stand's missing curve ID does not stop skip or fallback", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  map <- c("Pice_mar|high|E1" = "RSYC_1", "Pice_gla|high|E1" = "RSYC_2")
+  tab <- ycTable(list("RSYC_1|_|_" = L$ws3YieldCurves[["Pice_mar|high|E1"]],
+                      RSYC_2 = L$ws3YieldCurves[["Pice_gla|high|E1"]]))
+  skip <- mappedRun(map, objects = list(yieldCurves = tab), end = 2011,
+                    allowWarnings = "no stand uses left out|left out of the plan")
+  expect_true(any(grepl("no stand uses left out.*RSYC_1\\|_\\|_", skip$warnings)))
+  expect_identical(data.table::fread(missingCurvesFile(skip$outputPath, 2011))$reason, "skipped")
+  expect_identical(unname(dtKeysOf(skip$sim$.ws3fm)), "RSYC_2|_|_")
+  fb <- mappedRun(map, list(missingCurveAction = "fallback"), objects = list(yieldCurves = tab), end = 2011,
+                  allowWarnings = "no stand uses left out")
+  rep <- data.table::fread(missingCurvesFile(fb$outputPath, 2011))
+  expect_identical(rep$curveID, "RSYC_1")
+  expect_identical(rep$usedCurveID, "RSYC_2")
+  expect_setequal(dtKeysOf(fb$sim$.ws3fm), c("RSYC_1|_|_", "RSYC_2|_|_"))
+  expect_equal(lpForestArea(fb$sim$.ws3fm), 100 * toyCellArea(), tolerance = 1e-9)
 })
