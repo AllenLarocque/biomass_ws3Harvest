@@ -5,7 +5,7 @@ defineModule(sim, list(
   keywords    = c("LandR", "WS3", "harvest", "wood supply"),
   authors     = person("Allen", "Larocque"),
   childModules = character(0),
-  version     = list(biomass_ws3Harvest = "0.3.0"),
+  version     = list(biomass_ws3Harvest = "0.3.1"),
   timeframe   = as.POSIXlt(c(NA, NA)),
   timeunit    = "year",
   citation    = list(),
@@ -78,7 +78,8 @@ defineModule(sim, list(
                           "pixel of a stand must have the same age, leading species, ecoregion and site",
                           "quality, and an inventory pixel with no cohort of its leading species (or no",
                           "pixel group) stops the run (with `curveSource = \"yieldCurves\"`: the same age",
-                          "and curveID only, and a pixel needs a pixel group but no cohort). standIDs may be any integers (positive ones are ws3's block IDs; if any is <= 0, all get block IDs 1..n).",
+                          "only, a stand with several curveIDs being split by curveID, and a pixel needs a",
+                          "pixel group but no cohort). standIDs may be any integers (positive ones are ws3's block IDs; if any is <= 0, all get block IDs 1..n).",
                           "Areas: every planned cell counts as the mean true cell area of the planned",
                           "cells (terra::cellSize(transform = TRUE)), in the LP and in the spatial",
                           "allocation alike; FALSE keeps ws3's (x resolution)^2 per cell.",
@@ -103,8 +104,10 @@ defineModule(sim, list(
                           "given); only the stands' order is read from `cohortData` and",
                           "`speciesEcoregion` when both are present (the pixel-group order of the default",
                           "path's binning call, run on their key columns only, so LandR-keyed plans are",
-                          "unchanged). Every pixel of a stand must have the same age",
-                          "and curveID (otherwise the plan stops, naming the stands), and a pixel with",
+                          "unchanged). Every pixel of a stand must have the same age (otherwise the plan",
+                          "stops, naming the stands); a stand whose pixels carry more than one curveID",
+                          "is split into one stand per curveID (new block IDs, its standID kept for the",
+                          "report; a message counts them), and a pixel with",
                           "age and leadingSpecies but NA curveID stops. ws3 keys: a curveID of three non-empty '|'-separated parts",
                           "(e.g. integrationSchemas::classifyStandsLandR()'s Pice_mar|high|E1, or",
                           "40|BWBS_AT+SW|M) is the key's three development-type themes; any other",
@@ -468,6 +471,15 @@ del _fm, _ws3fm_init
               " — no harvest this period")
       sim$ws3HarvestSchedule <- NULL
       return(sim)
+    }
+    ## with curveSource "yieldCurves", a stand whose pixels carry several curveIDs becomes one stand
+    ## per curveID (new block IDs; R/standsFromInventory.R)
+    if (useCurveID) {
+      px <- splitStandsByCurve(px)
+      if (!is.null(attr(px, "nSplit")))
+        message("biomass_ws3Harvest: year ", time(sim), ": ", attr(px, "nSplit"), " stand(s) with ",
+                "more than one curveID split into one stand per curveID (", data.table::uniqueN(px$blockID),
+                " stands planned)")
     }
     stands    <- if (useCurveID)
       curveStandsFromInventory(px, sim$pixelGroupMap,

@@ -103,7 +103,8 @@ test_that("curveStandsFromInventory() builds the stands from the inventory alone
     , `:=`(age = 60, curveID = "RSYC_1")], L$pixelGroupMap)
   expect_identical(nrow(st2), 1L)
   expect_identical(st2$curveID, "RSYC_1")
-  ## a stand with two curveIDs, or two ages, stops, naming it
+  ## a stand with two curveIDs, or two ages, stops, naming it (the plan splits stands by curveID
+  ## first, splitStandsByCurve())
   two <- data.table::copy(inv)[pixelIndex %in% c(3L, 60L), curveID := "Pice_mar|med|E1"]
   expect_error(curveStandsFromInventory(two, L$pixelGroupMap), "stand\\(s\\) 1, 3 have more than one curveID")
   old <- data.table::copy(inv)[pixelIndex == 3L, age := 99]
@@ -376,15 +377,65 @@ test_that("missingCurveAction = \"skip\" leaves the area out with today's warnin
   expect_identical(rep$reason, "skipped")
 })
 
-test_that("a stand with two curveIDs stops the plan, naming the stand", {
-  skip_if_not_installed("SpaDES.core")
-  skip_if_no_ws3_105()
+test_that("splitStandsByCurve() splits a stand by curveID, as zoneStands() splits by zone", {
   L <- toyLandscape()
-  inv <- ycInventory(L$cohortData, L$pixelGroupMap, 2011)[pixelIndex == 30L, curveID := "Pice_gla|med|E1"]
-  expect_error(toyRun(list(useStandInventory = TRUE, curveSource = "yieldCurves"),
-                      objects = list(standInventory = inv, yieldCurves = ycTable(L$ws3YieldCurves)),
-                      end = 2011),
-               "stand\\(s\\) 2 have more than one curveID")
+  inv <- ycInventory(L$cohortData, L$pixelGroupMap, 2011)
+  px <- inventoryPixels(inv, L$pixelGroupMap, curveID = TRUE)
+  ## one curveID per stand: unchanged
+  same <- splitStandsByCurve(px)
+  expect_identical(same, px)
+  expect_null(attr(same, "nSplit"))
+  ## stand 2 (cells 26:50) with a second curveID on cells 41:50, stand 4 with a third on 76:80
+  px2 <- inventoryPixels(data.table::copy(inv)[pixelIndex %in% 41:50, curveID := "B"][
+    pixelIndex %in% 76:80, curveID := "C"], L$pixelGroupMap, curveID = TRUE)
+  sp <- splitStandsByCurve(px2)
+  expect_identical(attr(sp, "nSplit"), 2L)
+  expect_identical(unique(sp[pixelIndex %in% 26:40, blockID]), 2L)   # the part with the first pixel
+  expect_identical(unique(sp[pixelIndex %in% 41:50, blockID]), 5L)   # new IDs after the largest (4)
+  expect_identical(unique(sp[pixelIndex %in% 76:80, blockID]), 4L)   # stand 4's first pixel is 76
+  expect_identical(unique(sp[pixelIndex %in% 81:100, blockID]), 6L)
+  expect_identical(sp$standID, px2$standID)                          # each part keeps its standID
+  expect_null(attr(px2, "nSplit"))                                   # the argument is left alone
+  expect_identical(unique(px2[pixelIndex %in% 41:50, blockID]), 2L)
+  expect_identical(attr(sp, "pixelGroupMapCells"), attr(px2, "pixelGroupMapCells"))
+  st <- curveStandsFromInventory(sp, L$pixelGroupMap)
+  expect_identical(nrow(st), 6L)
+  lookup <- attr(st, "standLookup")
+  expect_identical(lookup$standID[match(c(5L, 6L), lookup$blockID)], c(2L, 4L))
+  expect_identical(st$curveID[match(5L, st$pixelGroup)], "B")
+  ## the stand map holds the parts
+  sm <- terra::values(standMapFromInventory(sp, L$pixelGroupMap), mat = FALSE)
+  expect_identical(unique(sm[41:50]), 5L)
+  ## standIDs near the integer range: every block renumbered 1..n (standID, then first pixel)
+  big <- data.table::copy(inv)[, standID := .Machine$integer.max - 4L + standID][pixelIndex %in% 41:50, curveID := "B"]
+  pxB <- inventoryPixels(big, L$pixelGroupMap, curveID = TRUE)
+  expect_identical(max(pxB$blockID), .Machine$integer.max)
+  spB <- splitStandsByCurve(pxB)
+  expect_identical(attr(spB, "nSplit"), 1L)
+  expect_identical(sort(unique(spB$blockID)), 1:5)
+  expect_identical(unique(spB[pixelIndex %in% 1:25, blockID]), 1L)
+  expect_identical(unique(spB[pixelIndex %in% 26:40, blockID]), 2L)
+  expect_identical(unique(spB[pixelIndex %in% 41:50, blockID]), 3L)
+  expect_identical(unique(spB[pixelIndex %in% 76:100, blockID]), 5L)
+  stB <- curveStandsFromInventory(spB, L$pixelGroupMap)
+  lkB <- attr(stB, "standLookup")
+  expect_identical(lkB$standID[match(1:5, lkB$blockID)], .Machine$integer.max - 4L + c(1L, 2L, 2L, 3L, 4L))
+  ## the cut-not-regenerated stands' IDs come after the renumbered blocks
+  smB <- standMapFromInventory(spB, L$pixelGroupMap)
+  vals <- terra::values(smB, mat = FALSE); vals[c(1, 2)] <- NA
+  cuts <- addCutStands(stB, terra::setValues(smB, vals),
+                       recordCuts(recordCuts(NULL, 1L, 2005L), 2L, 2008L), 2011L)
+  expect_identical(cuts$nCells, 2L)
+  expect_identical(sort(tail(cuts$stands$pixelGroup, 2)), 6:7)
+  expect_false(anyNA(terra::values(cuts$standMap, mat = FALSE)[1:2]))
+  ## just below the range with room: the new ID comes after the largest
+  mid <- data.table::copy(inv)[, standID := 1000L * standID][pixelIndex %in% 41:50, curveID := "B"]
+  spM <- splitStandsByCurve(inventoryPixels(mid, L$pixelGroupMap, curveID = TRUE))
+  expect_identical(unique(spM[pixelIndex %in% 41:50, blockID]), 4001L)
+  ## a stand with two ages still stops (not split by age)
+  px3 <- inventoryPixels(data.table::copy(inv)[pixelIndex %in% 41:50, `:=`(curveID = "B", age = 99)],
+                         L$pixelGroupMap, curveID = TRUE)
+  expect_error(splitStandsByCurve(px3), "stand\\(s\\) 2 have more than one age")
 })
 
 test_that("fallback works with ws3YieldCurves too (keys from the cohorts)", {
@@ -783,4 +834,89 @@ test_that("an unused alias of a stand's missing curve ID does not stop skip or f
   expect_identical(rep$usedCurveID, "RSYC_2")
   expect_setequal(dtKeysOf(fb$sim$.ws3fm), c("RSYC_1|_|_", "RSYC_2|_|_"))
   expect_equal(lpForestArea(fb$sim$.ws3fm), 100 * toyCellArea(), tolerance = 1e-9)
+})
+
+## ── stands with several curveIDs are split by curveID (0.3.1) ────────────────
+
+## a run on the toy whose stand 2 (pixel group 2, cells 26:50) has curveID RSYC_B on cells 41:50
+splitRun <- function(moduleParams = list(), objects = list(), curves = NULL, ...) {
+  L <- toyLandscape()
+  map <- c("Pice_mar|high|E1" = "RSYC_1", "Pice_gla|high|E1" = "RSYC_2")
+  inv <- relabel(ycInventory(L$cohortData, L$pixelGroupMap, 2011), map)[pixelIndex %in% 41:50, curveID := "RSYC_B"]
+  if (is.null(curves)) curves <- c(relabelCurves(L$ws3YieldCurves, map),
+                                   list(RSYC_B = L$ws3YieldCurves[["Pice_gla|high|E1"]]))
+  toyRun(modifyList(list(useStandInventory = TRUE, curveSource = "yieldCurves", writeDisturbanceTable = TRUE),
+                    moduleParams),
+         objects = c(list(standInventory = inv, yieldCurves = ycTable(curves)), objects), end = 2011, ...)
+}
+
+## area of development type `key` at `age` in period 0, and whether clearcut is operable there
+dtAreaOper <- function(fm, key, age) {
+  f <- reticulate::py_eval(paste0("lambda fm, k, a: [float(fm.dt(tuple(k.split('|'))).area(0, int(a))), ",
+                                  "bool(fm.dt(tuple(k.split('|'))).is_operable('clearcut', 1, int(a)))]"))
+  reticulate::py_to_r(f(fm, key, age))
+}
+
+test_that("a pixel group with two curveIDs plans as two stands, all its cells harvestable", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  run <- splitRun()
+  expect_true(any(grepl("1 stand\\(s\\) with more than one curveID split into one stand per curveID \\(5 stands",
+                        run$messages)))
+  fm <- run$sim$.ws3fm
+  cellArea <- toyCellArea()
+  expect_equal(lpForestArea(fm), 100 * cellArea, tolerance = 1e-9)
+  ## both parts of stand 2 (age 80): their own development types, their areas, operable
+  a <- dtAreaOper(fm, "RSYC_B|_|_", 80)
+  expect_equal(a[[1]], 10 * cellArea, tolerance = 1e-9)
+  expect_true(a[[2]])
+  ## (RSYC_2 also holds stand 4, aged 100)
+  a2 <- dtAreaOper(fm, "RSYC_2|_|_", 80)
+  expect_equal(a2[[1]], 15 * cellArea, tolerance = 1e-9)
+  expect_true(a2[[2]])
+  ## the inventory raster maps the parts back to their cells: blocks 2 and 5, two development types
+  inv <- terra::values(terra::rast(file.path(run$outputPath, "harvest", "inventory_2011.tif")), mat = TRUE)
+  expect_identical(unique(inv[26:40, 3]), 2L)
+  expect_identical(unique(inv[41:50, 3]), 5L)
+  expect_false(unique(inv[26:40, 1]) == unique(inv[41:50, 1]))
+  ## the cut cells and planned rows are cells of the inventory
+  cut <- unlist(run$cuts)
+  expect_gt(length(cut), 0)
+  expect_true(all(run$sim$disturbanceTable$pixelIndex %in% 1:100))
+  expect_setequal(run$sim$disturbanceTable$pixelIndex, cut)
+})
+
+test_that("a split stand's part is reported under its own standID (missing curve)", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  map <- c("Pice_mar|high|E1" = "RSYC_1", "Pice_gla|high|E1" = "RSYC_2")
+  run <- splitRun(list(missingCurveAction = "fallback"), curves = relabelCurves(L$ws3YieldCurves, map))
+  rep <- data.table::fread(missingCurvesFile(run$outputPath, 2011), colClasses = list(character = "exampleStandIDs"))
+  expect_identical(rep$curveID, "RSYC_B")
+  expect_identical(rep$nStands, 1L)
+  expect_identical(rep$exampleStandIDs, "2")
+  expect_equal(rep$area, 10 * toyCellArea(), tolerance = 1e-6)
+})
+
+test_that("with zones, a split stand is split by zone too, and plans", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  v <- rep(NA_real_, 100); v[46:100] <- 1    # the zone cuts across both parts of stand 2
+  hc <- list(zones = terra::setValues(terra::rast(L$pixelGroupMap), v),
+             rules = data.table(ruleID = "z:share", zoneLayer = "z", type = "maxShareBelowAge",
+                                minAge = NA_real_, maxShare = 0.3, belowAge = 20, rotationAge = NA_real_))
+  names(hc$zones) <- "z"
+  run <- splitRun(list(useHarvestConstraints = TRUE), objects = list(harvestConstraints = hc))
+  keys <- dtKeysOf(run$sim$.ws3fm)
+  expect_true(all(c("RSYC_B|_|_|none", "RSYC_B|_|_|z", "RSYC_2|_|_|none") %in% keys))
+  expect_equal(lpForestArea(run$sim$.ws3fm), 100 * toyCellArea(), tolerance = 1e-9)
+  inv <- terra::values(terra::rast(file.path(run$outputPath, "harvest", "inventory_2011.tif")), mat = TRUE)
+  ## stand 2: cells 26:40 (RSYC_2, no zone), 41:45 (RSYC_B, no zone), 46:50 (RSYC_B, zone): 3 blocks
+  expect_identical(length(unique(inv[26:50, 3])), 3L)
+  expect_identical(length(unique(inv[c(26:40, 41:45, 46:50)[c(1, 16, 21)], 3])), 3L)
+  expect_identical(length(unique(inv[26:50, 1])), 3L)
+  expect_gt(length(unlist(run$cuts)), 0)
+  expect_setequal(run$sim$disturbanceTable$pixelIndex, unlist(run$cuts))
 })
