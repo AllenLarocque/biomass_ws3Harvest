@@ -1,5 +1,23 @@
 # biomass_ws3Harvest (development version)
 
+## A stand with several curveIDs is split by curveID (0.3.1)
+
+* On `curveSource = "yieldCurves"`, a stand whose pixels carry more than one `curveID` no longer stops
+  the plan ("have more than one curveID"): it is split into one stand per (`standID`, `curveID`)
+  (`splitStandsByCurve()`, `R/standsFromInventory.R`), as `zoneStands()` splits stands by zone. The part
+  holding the stand's first pixel keeps its block ID; the other parts get new block IDs after the
+  largest, in order of standID, then first pixel. Each part keeps its `standID` (stand lookup, missing-curve
+  report), and a message gives the number of stands split. Cause: with harvestIntegration the inventory's
+  standID is the LandR pixel group, and FEMIC classifies per pixel (BEC zone, site index), so one pixel
+  group can carry several curves (first TSA 40 run with FEMIC curves).
+* A stand with more than one age still stops (stands are not split by age).
+* Stands with one `curveID` keep their block IDs, so LandR-keyed plans and the defaults are unchanged.
+
+| Setting | Before | Now |
+|---|---|---|
+| defaults; `"yieldCurves"` with one curveID per stand | as 0.3.0 | unchanged |
+| `"yieldCurves"`, stand with several curveIDs | stops | one stand per curveID |
+
 ## `curveSource = "yieldCurves"` for any curve provider (0.3.0)
 
 Defaults (`curveSource = "ws3YieldCurves"`, `missingCurveAction = "skip"`) are unchanged: same code path,

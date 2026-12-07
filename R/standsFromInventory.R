@@ -193,6 +193,41 @@ checkOnePerStand <- function(inv, cols) {
   invisible(TRUE)
 }
 
+# splitStandsByCurve(): the inventory pixels `px` (inventoryPixels(curveID = TRUE)) with each stand
+# whose pixels carry more than one curveID split into one block per (standID, curveID), for
+# curveSource "yieldCurves": a provider that classifies pixels (e.g. FEMIC by BEC zone and site
+# index) can give one standID (e.g. a LandR pixel group) several curves, and ws3 holds each block
+# in one development type. As zoneStands() splits stands by zone combination: of a split stand, the
+# part holding the stand's first pixel (lowest pixelIndex) keeps the stand's block ID, and the other
+# parts get new block IDs after the largest one, in order of standID, then of their first pixel. The
+# standID column is kept, so the stand lookup (block ID -> standID) still names each part's stand.
+# A stand with no second curveID keeps its block ID, so with one curveID per stand (LandR keys)
+# `px` is returned unchanged. Ages are checked per stand before the split: a stand with more than
+# one age stops, as before (it is not split by age). Attribute "nSplit": the number of stands split.
+splitStandsByCurve <- function(px) {
+  stopifnot("curveID" %in% names(px), !is.null(attr(px, "pixelGroupMapCells")))
+  checkOnePerStand(px, "age")
+  nCurves <- px[, list(n = data.table::uniqueN(curveID)), by = blockID]
+  split <- nCurves$blockID[nCurves$n > 1L]
+  if (!length(split)) {
+    data.table::setattr(px, "nSplit", 0L)
+    return(px)
+  }
+  out <- data.table::copy(px)
+  parts <- out[blockID %in% split, list(first = min(pixelIndex), standID = standID[1L]),
+               by = list(blockID, curveID)]
+  data.table::setorderv(parts, c("standID", "first"))
+  parts[, keep := first == min(first), by = blockID]
+  newIDs <- as.numeric(max(out$blockID)) + seq_len(sum(!parts$keep))
+  if (max(newIDs) > .Machine$integer.max) stop("splitStandsByCurve: too many block IDs")
+  parts[, newBlock := blockID]
+  parts[keep == FALSE, newBlock := as.integer(newIDs)]
+  out[parts, blockID := i.newBlock, on = c("blockID", "curveID")]
+  data.table::setattr(out, "pixelGroupMapCells", attr(px, "pixelGroupMapCells"))
+  data.table::setattr(out, "nSplit", length(split))
+  out[]
+}
+
 # curveStandsFromInventory(): the stand table for curveSource "yieldCurves", from the inventory
 # alone (pixelIndex, standID, age, curveID, and pixelGroupMap for the pixels' pixel groups): no
 # cohort is looked up and nothing is binned, so any curve provider's curveIDs can key the stands.
