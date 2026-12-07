@@ -8,19 +8,20 @@ instead of planning on the curves the ws3 model holds from an earlier plan.
 
 * On the `"yieldCurves"` path the stands come from the inventory alone (`curveStandsFromInventory()`,
   `R/standsFromInventory.R`): `standID`, `pixelIndex`, `age`, `curveID`, with `pixelGroupMap` for the cells.
-  No `binSiteQuality()`, no leading-species cohort lookup, no ecoregion or site-quality consistency
+  No site quality, no leading-species cohort lookup, no ecoregion or site-quality consistency
   checks; a stand with more than one age or `curveID` still stops. Planned pixels are those with `age`
   and `curveID` (`leadingSpecies` may be NA). `ws3YieldCurves` is not read on this path (a setup without
   `biomass_yieldTablesWS3` works). Only the stands' order comes from the cohorts: `planGroupOrder()` takes
   the pixel-group order of the default path's own binning call (`binPlanCohorts()`, now shared by both
-  paths) when `cohortData` and `speciesEcoregion` are present, so zone block IDs, and hence LandR-keyed
+  paths), run on the key columns of `cohortData` and `speciesEcoregion` only (so other cohort columns,
+  e.g. `maxANPP`, cannot collide, and maxANPP values do not matter), when both are present, so zone block IDs, and hence LandR-keyed
   plans, are unchanged; without them, stands are ordered by pixel group.
 * ws3 keys from any curve ID (`ws3CurveKeys()`, `ws3KeyMap()`, `R/yieldCurveSource.R`): three non-empty
   `|`-separated parts stay the key's three themes (LandR keys, FEMIC's `40|BWBS_AT+SW|M`); any other ID
   becomes `(ID, "_", "_")`. The plan stops, naming the IDs, on what ws3 cannot hold (empty, `|` outside
   the three-part form, white space, a part `?`, the reserved first theme `cutNotRegenerated`, two IDs on
-  one key) in the stands' curve IDs; curves in `yieldCurves` that no stand uses with such IDs are left out
-  with a warning. `buildInventoryRaster(curveKeys = TRUE)` stops on two development types with one
+  one key) in the stands' curve IDs; curves in `yieldCurves` that no stand uses with such IDs, or whose
+  key is a stand's curve ID's (present or missing), are left out with a warning. `buildInventoryRaster(curveKeys = TRUE)` stops on two development types with one
   `hash_dt()` value. `checkCurveThemes()` (three parts required) is removed.
 * New input `curveFallbacks` (function, optional): the candidates `integrationSchemas::resolveCurves()`
   uses with `missingCurveAction = "fallback"`; absent, `integrationSchemas::curveFallbacksLandR` as before.

@@ -143,6 +143,11 @@ test_that("planGroupOrder() is the pixel-group order of the default path's binni
   cdF <- data.table::copy(L$cohortData)[, speciesCode := factor(speciesCode, levels = c("Pice_mar", "Pice_gla"))]
   expect_identical(planGroupOrder(cdF, L$speciesEcoregion), c(2L, 4L, 1L, 3L))
   expect_false(identical(unique(cdF[order(speciesCode, ecoregionGroup), pixelGroup]), c(2L, 4L, 1L, 3L)))
+  ## only the keys reach the call: a maxANPP column in cohortData, or none in speciesEcoregion, is fine
+  cdM <- data.table::copy(cdNA)[, maxANPP := 50]
+  expect_identical(planGroupOrder(cdM, L$speciesEcoregion), c(1L, 3L, 2L, 4L))
+  expect_identical(planGroupOrder(cdNA, L$speciesEcoregion[, -"maxANPP"]), c(1L, 3L, 2L, 4L))
+  expect_null(planGroupOrder(cdNA[, -"ecoregionGroup"], L$speciesEcoregion))
   expect_null(planGroupOrder(NULL, L$speciesEcoregion))
   expect_null(planGroupOrder(L$cohortData, NULL))
 })
@@ -189,6 +194,9 @@ test_that("usableCurves() leaves out unused curves whose IDs ws3 cannot hold, wi
   ## the used one of two IDs on one key is kept, whatever the table order
   expect_warning(out <- usableCurves(curves[c(3, 1)], used = "RSYC_1"), "RSYC_1\\|_\\|_")
   expect_identical(names(out), "RSYC_1")
+  ## a used ID whose curve is missing still owns its key: an unused alias of it is left out
+  expect_warning(out <- usableCurves(curves[c(3, 6)], used = c("RSYC_1", "RSYC_2")), "RSYC_1\\|_\\|_")
+  expect_identical(names(out), "RSYC_2")
   expect_silent(out <- usableCurves(curves[c(1, 6)], used = character()))
   expect_identical(names(out), c("RSYC_1", "RSYC_2"))
 })
@@ -739,4 +747,40 @@ test_that("an unusable curve ID in yieldCurves that no stand uses is left out wi
   expect_true(any(grepl("2 curve\\(s\\) no stand uses left out.*odd id, RSYC_1\\|_\\|_", run$warnings)))
   expect_setequal(dtKeysOf(run$sim$.ws3fm), c("RSYC_1|_|_", "RSYC_2|_|_"))
   expect_gt(length(run$cuts[["2011"]]), 0)
+})
+
+## ── fix round 2 (task 3) ────────────────────────────────────────────────────
+
+test_that("a cohortData with a maxANPP column does not stop the yieldCurves path, nor change its plan", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  prm <- list(curveSource = "yieldCurves")
+  ref <- ycRun(prm, objects = list(yieldCurves = ycTable(L$ws3YieldCurves)), end = 2011)
+  cd <- data.table::copy(L$cohortData)[, maxANPP := 100]
+  run <- ycRun(prm, objects = list(yieldCurves = ycTable(L$ws3YieldCurves), cohortData = cd), end = 2011)
+  expect_gt(length(run$cuts[["2011"]]), 0)
+  expect_identical(run$cuts, ref$cuts)
+  expect_identical(toyRunState(run)$ws3HarvestSchedule, toyRunState(ref)$ws3HarvestSchedule)
+})
+
+test_that("an unused alias of a stand's missing curve ID does not stop skip or fallback", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  map <- c("Pice_mar|high|E1" = "RSYC_1", "Pice_gla|high|E1" = "RSYC_2")
+  tab <- ycTable(list("RSYC_1|_|_" = L$ws3YieldCurves[["Pice_mar|high|E1"]],
+                      RSYC_2 = L$ws3YieldCurves[["Pice_gla|high|E1"]]))
+  skip <- mappedRun(map, objects = list(yieldCurves = tab), end = 2011,
+                    allowWarnings = "no stand uses left out|left out of the plan")
+  expect_true(any(grepl("no stand uses left out.*RSYC_1\\|_\\|_", skip$warnings)))
+  expect_identical(data.table::fread(missingCurvesFile(skip$outputPath, 2011))$reason, "skipped")
+  expect_identical(unname(dtKeysOf(skip$sim$.ws3fm)), "RSYC_2|_|_")
+  fb <- mappedRun(map, list(missingCurveAction = "fallback"), objects = list(yieldCurves = tab), end = 2011,
+                  allowWarnings = "no stand uses left out")
+  rep <- data.table::fread(missingCurvesFile(fb$outputPath, 2011))
+  expect_identical(rep$curveID, "RSYC_1")
+  expect_identical(rep$usedCurveID, "RSYC_2")
+  expect_setequal(dtKeysOf(fb$sim$.ws3fm), c("RSYC_1|_|_", "RSYC_2|_|_"))
+  expect_equal(lpForestArea(fb$sim$.ws3fm), 100 * toyCellArea(), tolerance = 1e-9)
 })

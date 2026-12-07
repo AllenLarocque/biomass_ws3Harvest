@@ -155,7 +155,7 @@ stand whose key has no curve is left out of the plan with a warning.
     site qualities, and its leading species need not have a cohort. Every pixel of a stand must have one
     age and one `curveID` (the plan stops, naming the stands). Only the stands' order is read from
     `cohortData` and `speciesEcoregion` when both are present (`planGroupOrder()`: the pixel-group order of
-    the default path's own binning call, which sets the zone stands' block IDs the spatial allocation
+    the default path's own binning call, run on their key columns only, which sets the zone stands' block IDs the spatial allocation
     shuffles), so LandR-keyed plans are unchanged; without them, stands are ordered by pixel group.
   - **ws3 keys** (`ws3CurveKeys()`): a `curveID` of three non-empty `|`-separated parts is the key's three
     development-type themes, as today (`Pice_mar|high|E1`, FEMIC's `40|BWBS_AT+SW|M`); any other `curveID`
@@ -164,7 +164,8 @@ stand whose key has no curve is left out of the plan with a warning.
     `|` in an ID that is not three parts, white space, a part `?` (ws3's mask wildcard), a first theme
     `cutNotRegenerated` (reserved), two IDs on one key (`X` and `X|_|_`), or two development types on one
     `ws3.common.hash_dt()` value. A curve of `yieldCurves` that no stand uses and whose ID ws3 cannot hold
-    (or whose key another ID has) is left out with a warning. Characters such as `+`, `.`, `-` and `~` are
+    (or whose key another ID has, including a stand's curve ID whose curve is missing) is left out with a
+    warning, and never stops the plan. Characters such as `+`, `.`, `-` and `~` are
     fine.
 - `missingCurveAction = "fallback"`: `integrationSchemas::resolveCurves()` picks a curve for each missing
   key from the candidates of the `curveFallbacks` input (absent: `curveFallbacksLandR()`: another site

@@ -233,14 +233,23 @@ curveStandsFromInventory <- function(standInventory, pixelGroupMap, groupOrder =
 }
 
 # planGroupOrder(): the pixel group IDs in the order the default path's stand table has them: the
-# order of their first row in binPlanCohorts(cohortData, speciesEcoregion), the very call the
-# default path bins with (its merges sort the cohorts, NA keys and column types included). Only that
-# order is used (the site qualities are not), so binSiteQuality()'s warning on unmatched ecoregions
-# is muffled. NULL when cohortData or speciesEcoregion is NULL: the stands are then ordered by the
-# inventory alone (pixel group, block ID).
+# order of their first row in binPlanCohorts(), the very call the default path bins with (its
+# merges sort the cohorts, NA keys and column types included). Only that order is used, never the
+# site qualities, so the call gets only what the sort depends on: cohortData's pixelGroup and key
+# columns (no other column can collide with the merges, e.g. a maxANPP column in cohortData), and
+# speciesEcoregion's key columns with a constant maxANPP (the merges sort by key, whatever the
+# values; no maxANPP arithmetic can fail or warn). The key columns keep their types, which set the
+# merges' sort. binSiteQuality()'s warning on unmatched ecoregions is muffled. NULL when cohortData
+# or speciesEcoregion is NULL or lacks speciesCode or ecoregionGroup (pixelGroup too for cohortData):
+# the stands are then ordered by the inventory alone (pixel group, block ID).
 planGroupOrder <- function(cohortData, speciesEcoregion) {
-  if (is.null(cohortData) || is.null(speciesEcoregion)) return(NULL)
-  binned <- withCallingHandlers(binPlanCohorts(cohortData, speciesEcoregion),
+  keys <- c("speciesCode", "ecoregionGroup")
+  if (is.null(cohortData) || is.null(speciesEcoregion) ||
+      !all(c("pixelGroup", keys) %in% names(cohortData)) || !all(keys %in% names(speciesEcoregion)))
+    return(NULL)
+  cd <- data.table::as.data.table(cohortData)[, c("pixelGroup", keys), with = FALSE]
+  se <- data.table::as.data.table(speciesEcoregion)[, keys, with = FALSE][, maxANPP := 1]
+  binned <- withCallingHandlers(binPlanCohorts(cd, se),
     warning = function(w) if (grepl("^binSiteQuality:", conditionMessage(w))) invokeRestart("muffleWarning"))
   unique(binned$pixelGroup)
 }

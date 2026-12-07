@@ -105,9 +105,11 @@ ws3KeyMap <- function(ids) {
 }
 
 # usableCurves(): `curves` (yieldCurvesToWs3()) without the curves that no stand uses (`used`: the
-# stands' curve IDs) and whose ID ws3 cannot hold (ws3CurveKeys()), or whose ws3 key is that of
-# another curve ID, used or kept (e.g. an unused "X|_|_" beside "X"). The dropped IDs are named in a
-# warning. Used IDs are not checked here (the plan checks them, and stops, before this).
+# stands' curve IDs) and whose ID ws3 cannot hold (ws3CurveKeys()), or whose ws3 key is that of a
+# used ID (whether or not the table has that ID's curve: a missing one may get a fallback under its
+# own key) or of another kept ID (e.g. an unused "X|_|_" beside "X"). The dropped IDs are named in a
+# warning, and are not offered as fallbacks. Used IDs are not checked here (the plan checks them,
+# and stops, before this), so the curves left can never stop the plan by their IDs.
 usableCurves <- function(curves, used) {
   ids <- names(curves)
   ok <- vapply(ids, function(i) !inherits(tryCatch(ws3CurveKeys(i, "yieldCurves"),
@@ -116,10 +118,14 @@ usableCurves <- function(curves, used) {
   keys <- rep(NA_character_, length(ids))
   keys[ok] <- vapply(ids[ok], function(i) tryCatch(ws3CurveKeys(i, "x", reserved = FALSE),
                                                     error = function(e) NA_character_), "")
-  ## a key taken twice: the used IDs (then the first) keep it
+  ## a key taken twice: the used IDs keep it, present in the table or not, then the first kept one
+  used <- unique(as.character(used))
+  usedKeys <- vapply(used, function(i) tryCatch(ws3CurveKeys(i, "x", reserved = FALSE),
+                                                error = function(e) NA_character_), "")
   pri <- order(!(ids %in% used), seq_along(ids))
   clash <- logical(length(ids))
   clash[pri] <- duplicated(keys[pri]) & !is.na(keys[pri]) & !(ids[pri] %in% used)
+  clash <- clash | (keys %in% usedKeys[!is.na(usedKeys)] & !(ids %in% used))
   drop <- !ok | clash
   if (any(drop))
     warning("biomass_ws3Harvest: yieldCurves: ", sum(drop), " curve(s) no stand uses left out, as ",
