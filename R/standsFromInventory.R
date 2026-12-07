@@ -7,6 +7,8 @@
 # From the inventory, the stand is the inventory's standID, its age and species are the inventory's
 # age and leadingSpecies, and its ecoregion and site quality are those of the leading species'
 # cohorts in the stand's pixel group (pixelGroupMap and cohortData): the inventory has no ecoregion.
+# With curveSource "yieldCurves" the stand's key is the inventory's curveID instead, and the stand
+# table comes from the inventory alone (curveStandsFromInventory()).
 #
 # Block IDs: ws3 needs positive stand (block) IDs, and 0 marks non-forest in the raster inventory,
 # while the inventory schema allows any integer standID. When every planned standID is positive it
@@ -111,16 +113,14 @@ standMapFromInventory <- function(standInventory, pixelGroupMap) {
   terra::setValues(terra::rast(pixelGroupMap), vals)
 }
 
-# standsFromInventory(): the stand table (see the top of this file) from `standInventory`.
+# standsFromInventory(): the stand table (see the top of this file) from `standInventory`, for
+# curveSource "ws3YieldCurves" (the stand's key comes from its cohort; for curveSource "yieldCurves"
+# see curveStandsFromInventory() below).
 #
 #   standInventory  data.table, one row per forested pixel (columns standInventoryColumns), or an
 #                   inventoryPixels() result
 #   cohortData      LandR cohorts with site_quality (binned by binSiteQuality)
 #   pixelGroupMap   SpatRaster of pixel groups
-#   curveID         FALSE (default): the stand table has no curveID column. TRUE (curveSource
-#                   "yieldCurves"): each stand's row carries the inventory's `curveID` (its development
-#                   type key in buildWs3Inventory() and buildInventoryRaster()), and a stand whose
-#                   pixels have more than one curveID stops, naming the stand IDs
 #
 # Each stand's row is the largest cohort of its leading species in its pixel group, with `age`
 # replaced by the inventory's age (floored to whole years when cohortData's age is integer) and
@@ -128,14 +128,13 @@ standMapFromInventory <- function(standInventory, pixelGroupMap) {
 # cohortData, then by block ID, as dominantCohort() orders pixel groups. Stops when a pixel's
 # leading species has no cohort in its pixel group, or when a stand has more than one age,
 # leading species, ecoregion or site quality.
-standsFromInventory <- function(standInventory, cohortData, pixelGroupMap, curveID = FALSE) {
+standsFromInventory <- function(standInventory, cohortData, pixelGroupMap) {
   stopifnot(is.data.table(cohortData), inherits(pixelGroupMap, "SpatRaster"),
             all(c("pixelGroup", "speciesCode", "ecoregionGroup", "age", "B", "site_quality")
                 %in% names(cohortData)))
-  inv <- data.table::copy(asInventoryPixels(standInventory, pixelGroupMap, curveID = curveID))
+  inv <- data.table::copy(asInventoryPixels(standInventory, pixelGroupMap))
   if (nrow(inv) == 0L) {
     out <- cohortData[0]
-    if (isTRUE(curveID)) out[, curveID := character()]
     data.table::setattr(out, "standLookup", data.table(blockID = integer(), standID = integer()))
     return(out)
   }
@@ -154,18 +153,11 @@ standsFromInventory <- function(standInventory, cohortData, pixelGroupMap, curve
 
   # one age, species, ecoregion and site quality per stand; offenders looked up only on failure
   nStands <- data.table::uniqueN(inv$blockID)
-  for (col in c("age", "leadingSpecies", "ecoregionGroup", "site_quality", if (isTRUE(curveID)) "curveID")) {
-    if (data.table::uniqueN(inv, by = c("blockID", col)) != nStands) {
-      bad <- inv[, list(n = data.table::uniqueN(get(col))), by = list(blockID, standID)][n > 1L]
-      stop("standInventory: stand(s) ", paste(head(bad$standID, 5), collapse = ", "),
-           " have more than one ", if (col %in% c("ecoregionGroup", "site_quality"))
-             paste(col, "(from their pixel groups)") else col)
-    }
-  }
+  checkOnePerStand(inv, c("age", "leadingSpecies", "ecoregionGroup", "site_quality"))
 
   # one row per stand: its first pixel's pixel group gives the cohort row
   st <- inv[order(pixelIndex)][, .SD[1L], by = blockID,
-                                .SDcols = c("standID", "pixelGroup", "topRow", "age", if (isTRUE(curveID)) "curveID")]
+                                .SDcols = c("standID", "pixelGroup", "topRow", "age")]
   pgOrder <- match(st$pixelGroup, unique(cohortData$pixelGroup))
   st <- st[order(pgOrder, blockID)]
   stands <- top[st$topRow]
@@ -174,9 +166,72 @@ standsFromInventory <- function(standInventory, cohortData, pixelGroupMap, curve
   storage.mode(blockIDs) <- storage.mode(cohortData$pixelGroup)
   standAges <- if (is.integer(cohortData$age)) as.integer(floor(st$age)) else st$age
   stands[, `:=`(pixelGroup = blockIDs, age = standAges)]
-  if (isTRUE(curveID)) stands[, curveID := st$curveID]
   data.table::setattr(stands, "standLookup", data.table(blockID = st$blockID, standID = st$standID))
   stands[]
+}
+
+# checkOnePerStand(): stop unless every stand (blockID) of the inventory pixels `inv` has one value
+# of each of `cols`, naming up to 5 offending stand IDs; offenders are looked up only on failure
+checkOnePerStand <- function(inv, cols) {
+  nStands <- data.table::uniqueN(inv$blockID)
+  for (col in cols) {
+    if (data.table::uniqueN(inv, by = c("blockID", col)) != nStands) {
+      bad <- inv[, list(n = data.table::uniqueN(get(col))), by = list(blockID, standID)][n > 1L]
+      stop("standInventory: stand(s) ", paste(head(bad$standID, 5), collapse = ", "),
+           " have more than one ", if (col %in% c("ecoregionGroup", "site_quality"))
+             paste(col, "(from their pixel groups)") else col)
+    }
+  }
+  invisible(TRUE)
+}
+
+# curveStandsFromInventory(): the stand table for curveSource "yieldCurves", from the inventory
+# alone (pixelIndex, standID, age, curveID, and pixelGroupMap for the pixels' pixel groups): no
+# cohort is looked up and nothing is binned, so any curve provider's curveIDs can key the stands.
+#
+#   standInventory  data.table with a curveID column, or an inventoryPixels(curveID = TRUE) result
+#   pixelGroupMap   SpatRaster of pixel groups
+#   groupOrder      NULL, or pixel group IDs (cohortGroupOrder(cohortData)): the order of the stands
+#
+# One row per stand: `pixelGroup` the block ID, `age` the inventory's age, `curveID` the inventory's
+# curveID (its development type key), `speciesCode` its first pixel's leadingSpecies (not used as a
+# key), `ecoregionGroup` and `site_quality` NA, `B` 0 (so the stand-table helpers that pick a
+# largest row, dominantCohort(), take the one row). A stand whose pixels have more than one age or
+# curveID stops, naming the stand IDs. Stands are in the order of their first pixel's pixel group in
+# `groupOrder` (pixel groups not in it after the others, by ID; all by ID when NULL), then by block
+# ID. With groupOrder = cohortGroupOrder(cohortData) that is the order standsFromInventory() gives
+# on the default path, so the zone stands' block IDs, which the spatial allocation shuffles, are
+# the same as there and LandR-keyed plans are unchanged. Attribute "standLookup" as above.
+curveStandsFromInventory <- function(standInventory, pixelGroupMap, groupOrder = NULL) {
+  stopifnot(inherits(pixelGroupMap, "SpatRaster"))
+  inv <- asInventoryPixels(standInventory, pixelGroupMap, curveID = TRUE)
+  if (nrow(inv) == 0L) {
+    out <- data.table(pixelGroup = integer(), speciesCode = character(), ecoregionGroup = character(),
+                      site_quality = character(), age = numeric(), B = numeric(), curveID = character())
+    data.table::setattr(out, "standLookup", data.table(blockID = integer(), standID = integer()))
+    return(out)
+  }
+  checkOnePerStand(inv, c("age", "curveID"))
+
+  st <- inv[order(pixelIndex)][, .SD[1L], by = blockID,
+                                .SDcols = c("standID", "pixelGroup", "age", "leadingSpecies", "curveID")]
+  pgOrder <- if (is.null(groupOrder)) st$pixelGroup else match(st$pixelGroup, groupOrder)
+  st <- st[order(pgOrder, pixelGroup, blockID)]
+  stands <- data.table(pixelGroup = st$blockID, speciesCode = st$leadingSpecies,
+                       ecoregionGroup = NA_character_, site_quality = NA_character_,
+                       age = st$age, B = 0, curveID = st$curveID)
+  data.table::setattr(stands, "standLookup", data.table(blockID = st$blockID, standID = st$standID))
+  stands[]
+}
+
+# cohortGroupOrder(): the pixel group IDs of cohortData in the order the default path's stand
+# table has them: of their first row in cohortData sorted by speciesCode then ecoregionGroup, the
+# order binSiteQuality()'s merges leave the cohorts in. NULL when cohortData is NULL or lacks these
+# columns. Only the order of the stands is read from the cohorts (see curveStandsFromInventory()).
+cohortGroupOrder <- function(cohortData) {
+  if (is.null(cohortData) || !all(c("pixelGroup", "speciesCode", "ecoregionGroup") %in% names(cohortData)))
+    return(NULL)
+  unique(cohortData[order(speciesCode, ecoregionGroup), pixelGroup])
 }
 
 # ws3StandArea(): forested area per stand for the inventory path, data.table(pixelGroup, area_ha)

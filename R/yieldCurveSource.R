@@ -3,15 +3,23 @@
 #
 # curveSource "ws3YieldCurves" (default): the keys are built from the cohorts
 # (devTypeTupleKey(speciesCode, site_quality, ecoregionGroup)) and the curves are the named list
-# `ws3YieldCurves`, as before. "yieldCurves" (needs useStandInventory): each stand's key is the
-# shared stand inventory's `curveID`, and the curves are the shared `yieldCurves` table
-# (integrationSchemas schema), turned into the same named list by yieldCurvesToWs3().
+# `ws3YieldCurves`, as before. "yieldCurves" (needs useStandInventory; ws3YieldCurves is then not
+# read): each stand's key is the shared stand inventory's `curveID`, and the curves are the shared
+# `yieldCurves` table (integrationSchemas schema), turned into the same named list by
+# yieldCurvesToWs3().
 #
 # missingCurveAction "skip" (default): a stand whose key has no curve is left out of the plan, with
 # loadWs3Inventory()'s warning, as before. "fallback": integrationSchemas::resolveCurves() names a
 # curve to use instead, and that curve is added under the missing key, so the stand keeps its own
-# development type. "stop": the plan stops, naming the missing keys. Unless both parameters are at
-# their defaults, every plan with a missing key writes missingCurves_year<YYYY>.csv to the output path.
+# development type; the candidates come from the `curveFallbacks` input (a function; NULL means
+# integrationSchemas::curveFallbacksLandR). "stop": the plan writes the report below, then stops,
+# naming the missing keys. Unless both parameters are at their defaults, every plan with a missing
+# key writes missingCurves_year<YYYY>.csv to the output path.
+#
+# With "yieldCurves", the curve IDs may be any provider's: a three-part ID ("Pice_mar|high|E1",
+# "40|BWBS_AT+SW|M") is its own ws3 key, any other ID becomes (ID, "_", "_") (ws3CurveKeys()). The
+# stands come from the inventory alone (curveStandsFromInventory()): no site-quality binning and no
+# cohort lookup.
 
 curveSources        <- c("ws3YieldCurves", "yieldCurves")
 missingCurveActions <- c("skip", "fallback", "stop")
@@ -44,16 +52,56 @@ yieldCurvesToWs3 <- function(yieldCurves) {
   })
 }
 
-# checkCurveThemes(): stop unless every key is three non-empty '|'-separated parts, the three
-# themes of the plan's ws3 model (species, site quality, ecoregion for LandR keys)
-checkCurveThemes <- function(keys, what) {
-  keys <- unique(as.character(keys))
-  parts <- strsplit(keys, "|", fixed = TRUE)
-  bad <- keys[lengths(parts) != 3L | grepl("^\\||\\|$|\\|\\|", keys) | is.na(keys)]
-  if (length(bad))
-    stop(what, ": curve ID(s) ", paste(head(bad, 5), collapse = ", "), " are not three ",
-         "'|'-separated parts; the ws3 model has three development-type themes")
-  invisible(TRUE)
+# ws3CurveKeys(): the ws3 development-type key ("a|b|c": the model's three development-type
+# themes) of each curve ID (curveSource "yieldCurves"). A curve ID of exactly three non-empty
+# '|'-separated parts is its own key, as the LandR keys of integrationSchemas::classifyStandsLandR()
+# and FEMIC's "40|BWBS_AT+SW|M" are (so LandR-keyed plans keep their development types); any other
+# ID, which then has no '|', is the first theme: (ID, "_", "_"). ws3 1.0.5 holds a theme value as any
+# Python string, but this module joins and splits keys on '|', ws3 reads '?' as the wildcard of a
+# mask and white space separates the parts of its text masks, so this stops, naming the IDs (`what`
+# says where they come from), on: an empty or NA ID, '|' in an ID that is not three non-empty parts,
+# white space, and a part that is '?'. Other characters ('+', '.', '-', '~', '_', accents) are fine
+# in these themes ('+' and '~' have a meaning only in the zone theme). With reserved = TRUE, a key
+# whose first theme is cutNotRegeneratedCode stops too: that development type is the cut cells'.
+ws3CurveKeys <- function(curveID, what, reserved = TRUE) {
+  id <- as.character(curveID)
+  if (!length(id)) return(character())
+  fail <- function(bad, why) stop(what, ": curve ID(s) ", paste(head(unique(bad), 5), collapse = ", "),
+                                  " ", why, call. = FALSE)
+  empty <- is.na(id) | !nzchar(id)
+  if (any(empty)) fail(ifelse(is.na(id[empty]), "NA", "\"\""), "are empty or NA")
+  three <- lengths(strsplit(id, "|", fixed = TRUE)) == 3L & !grepl("^\\||\\|$|\\|\\|", id)
+  pipe <- grepl("|", id, fixed = TRUE) & !three
+  if (any(pipe))
+    fail(id[pipe], paste("contain '|' but are not three non-empty '|'-separated parts (the ws3 model's",
+                         "three development-type themes); an ID with no '|' is one theme"))
+  space <- grepl("[[:space:][:cntrl:]]", id)
+  if (any(space)) fail(id[space], "contain white space, which ws3 cannot hold in a theme value")
+  key <- ifelse(three, id, paste(id, "_", "_", sep = "|"))
+  parts <- strsplit(key, "|", fixed = TRUE)
+  wild <- vapply(parts, function(p) any(p == "?"), logical(1))
+  if (any(wild)) fail(id[wild], "have a part '?', which ws3 reads as the wildcard of a mask")
+  if (isTRUE(reserved)) {
+    cut <- vapply(parts, `[`, "", 1L) == cutNotRegeneratedCode
+    if (any(cut)) fail(id[cut], paste0("start with '", cutNotRegeneratedCode, "', which is reserved ",
+                                       "for the cut-not-regenerated development type"))
+  }
+  key
+}
+
+# ws3KeyMap(): the ws3 key of each of the distinct curve IDs `ids`, named by ID (ws3CurveKeys(),
+# the reserved name allowed: the cut-not-regenerated key is among them when there are cut cells).
+# Stops when two IDs would be the same key (e.g. "X" and "X|_|_").
+ws3KeyMap <- function(ids) {
+  ids <- unique(as.character(ids))
+  key <- ws3CurveKeys(ids, "curve IDs", reserved = FALSE)
+  dup <- key[duplicated(key)]
+  if (length(dup)) {
+    k <- dup[1]
+    stop("curve IDs ", paste(ids[key == k], collapse = " and "), " would both be ws3 key ", k,
+         call. = FALSE)
+  }
+  stats::setNames(key, ids)
 }
 
 # standCurveKeys(): each stand's curve key: its `curveID` with curveKeys = TRUE, otherwise
@@ -73,21 +121,30 @@ standCurveKeys <- function(stands, curveKeys = FALSE) {
 #   curves     named list of curves (yieldCurvesToWs3() or ws3YieldCurves, plus the cut curve)
 #   action     missingCurveAction
 #   curveKeys  TRUE when the keys are the stand table's curveID (curveSource "yieldCurves")
+#   fallbacks  with action "fallback", the function(curveID, available) resolveCurves() asks for
+#              candidates (the `curveFallbacks` input; integrationSchemas::curveFallbacksLandR by
+#              default). Not used with the other actions.
 #
 # Each stand is counted once, under its dominant row (as buildWs3Inventory() does). Returns
-# list(curves, missing): with "fallback", `curves` gets each missing key, after the others, holding
-# the curve of its usedCurveID; otherwise unchanged. `missing` is resolveCurves()'s table (curveID,
-# usedCurveID, reason, area) plus nStands and exampleStandIDs (up to 10, space-separated), one row
-# per missing key in order of the stands; zero rows when none is missing. "stop" stops, naming them.
-# The cut-not-regenerated curve (zero volume) is never offered as a fallback.
-resolveStandCurves <- function(stands, pixelArea, curves, action, curveKeys = FALSE) {
+# list(curves, missing, stopMessage): with "fallback", `curves` gets each missing key, after the
+# others, holding the curve of its usedCurveID; otherwise unchanged. `missing` is resolveCurves()'s
+# table (curveID, usedCurveID, reason, area) plus nStands and exampleStandIDs (up to 10,
+# space-separated), one row per missing key in order of the stands; zero rows when none is missing.
+# With "stop" and a missing key, `missing` lists them with reason "stopped" and `stopMessage` is
+# resolveCurves()' error message, so the caller can write the report before it stops; otherwise
+# `stopMessage` is NULL. The cut-not-regenerated curve (zero volume) is never offered as a fallback.
+resolveStandCurves <- function(stands, pixelArea, curves, action, curveKeys = FALSE,
+                               fallbacks = integrationSchemas::curveFallbacksLandR) {
   st <- dominantCohort(stands)
   st <- st[st$speciesCode != cutNotRegeneratedCode]
   key <- standCurveKeys(st, curveKeys)
   area <- pixelArea$area_ha[match(st$pixelGroup, pixelArea$pixelGroup)]
   area[is.na(area)] <- 0
   available <- setdiff(names(curves), cutNotRegeneratedKey())
-  missing <- integrationSchemas::resolveCurves(key, area, available, action = action)
+  ## "stop": the table first (as "skip" gives it), the error after the caller has written it
+  missing <- integrationSchemas::resolveCurves(key, area, available, fallbacks = fallbacks,
+                                               action = if (action == "stop") "skip" else action)
+  stopMessage <- NULL
   if (nrow(missing)) {
     ids <- data.table(curveID = key, standID = st$.standID)
     per <- ids[curveID %in% missing$curveID,
@@ -98,8 +155,15 @@ resolveStandCurves <- function(stands, pixelArea, curves, action, curveKeys = FA
     data.table::setcolorder(missing, c("curveID", "usedCurveID", "reason", "area", "nStands",
                                        "exampleStandIDs"))
     if (action == "fallback") curves[missing$curveID] <- curves[missing$usedCurveID]
+    if (action == "stop") {
+      missing[, reason := "stopped"]
+      stopMessage <- tryCatch({
+        integrationSchemas::resolveCurves(key, area, available, action = "stop")
+        "yield curves missing"   # not reached: resolveCurves() stops when a key is missing
+      }, error = conditionMessage)
+    }
   }
-  list(curves = curves, missing = missing[])
+  list(curves = curves, missing = missing[], stopMessage = stopMessage)
 }
 
 # missingCurvesFile(): the report of a plan year's missing curves, in `outputPath`

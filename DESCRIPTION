@@ -1,6 +1,6 @@
 Package: biomass_ws3Harvest
 Title: LandR–WS3 Harvest Coupling Module
-Version: 0.2.0
+Version: 0.3.0
 Authors@R: person("Allen", "Larocque", role = c("aut", "cre"))
 Description: Couples LandR with the WS3 forest estate model: builds a WS3
     inventory from LandR cohort data, solves the harvest schedule, and applies
@@ -12,12 +12,12 @@ Imports:
     terra,
     reticulate,
     disturbanceTable (>= 0.2.0),
-    integrationSchemas (>= 0.4.2)
+    integrationSchemas (>= 0.5.0)
 Suggests:
     testthat (>= 3.0.0),
     withr,
     SpaDES.core
 Remotes:
     AllenLarocque/disturbanceTable@1c7e598250e005df4d21762e9a79dccfc18b04e6,
-    AllenLarocque/integrationSchemas@01338509071db53fe0e07d57b9ca8772f06f9ada
+    AllenLarocque/integrationSchemas@10e542c34c326820d4dd20d374f117730c82744a
 Config/testthat/edition: 3

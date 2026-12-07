@@ -68,6 +68,17 @@ buildInventoryRaster <- function(cohortData, pixelGroupMap, period_length, base_
          paste(do.call(paste, unique_dtypes[hash_val == 0L, themeCols, with = FALSE]), collapse = ", "),
          " — 0 is reserved as the non-forest sentinel in the inventory GeoTIFF")
 
+  ## with curve IDs as keys (any provider's), two development types on one hash would share the
+  ## ForestRaster's hash map entry (hash_dt() joins the themes with '.', so "a.b|c" and "a|b.c"
+  ## collide): stop rather than allocate one's cut to the other's cells
+  if (isTRUE(curveKeys) && anyDuplicated(unique_dtypes$hash_val)) {
+    h <- unique_dtypes$hash_val[duplicated(unique_dtypes$hash_val)][1]
+    stop("buildInventoryRaster: development types ",
+         paste(do.call(paste, c(unique_dtypes[hash_val == h, themeCols, with = FALSE], sep = "|")),
+               collapse = " and "),
+         " have the same ws3 hash (ws3.common.hash_dt joins the themes with '.'); rename a curveID")
+  }
+
   dom <- merge(dom, unique_dtypes, by = themeCols, all.x = TRUE)
 
   # ── 3. Age class and block ID ────────────────────────────────────────

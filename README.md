@@ -24,16 +24,17 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `pixelGroupMap` | `SpatRaster` | `Biomass_core` |
 | `biomassMap` | `SpatRaster` | `Biomass_core` |
 | `species` | `data.table` | `Biomass_borealDataPrep` |
-| `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep` |
-| `ws3YieldCurves` | named list | `biomass_yieldTablesWS3`; read when `curveSource = "ws3YieldCurves"` (the default) |
+| `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep`; not read when `curveSource = "yieldCurves"` |
+| `ws3YieldCurves` | named list | `biomass_yieldTablesWS3`; read when `curveSource = "ws3YieldCurves"` (the default) only: not needed with `"yieldCurves"` |
 | `yieldCurves` | `data.table` | Optional; used only when `curveSource = "yieldCurves"`: the shared yield curves (`integrationSchemas` schema), one row per `curveID` and `age` |
+| `curveFallbacks` | `function` | Optional; used only when `missingCurveAction = "fallback"`: `function(curveID, available)` giving a missing curve's candidates in order (with an optional `"reason"` attribute), as `integrationSchemas::resolveCurves()` takes it. Absent (`NULL`): `integrationSchemas::curveFallbacksLandR` |
 | `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
 | `standInventory` | `data.table` | Optional; used only when `useStandInventory = TRUE` |
 | `thlb` | `SpatRaster` | Optional; used only when `useThlb = TRUE`. 1 = in the timber harvesting land base |
 | `harvestConstraints` | `list` | Optional; used only when `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
 | `appliedDisturbances` | `data.table` | Optional; used only when `writeDisturbanceTable = TRUE`: the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
 
-The optional inputs (`yieldCurves`, `standInventory`, `thlb`, `harvestConstraints`, `appliedDisturbances`) are read at event time only. The init builds nothing: it checks that Python
+The optional inputs (`yieldCurves`, `curveFallbacks`, `standInventory`, `thlb`, `harvestConstraints`, `appliedDisturbances`) are read at event time only. The init builds nothing: it checks that Python
 ws3 is available (stopping if not), checks the parameters and schedules the `ws3Plan` and `harvest`
 events, reads no other module's objects and puts no Python object in the simList. The ws3 model is built at the first `ws3Plan`.
 
@@ -69,8 +70,8 @@ the other modules make, and no Python object sits in the simList while their ini
 | `planPriority` | `2` | Event priority of `ws3Plan` |
 | `harvestPriority` | `2.5` | Event priority of `harvest` |
 | `pythonSeed` | `NA` | Seed of the Python random number generators ws3's spatial allocation draws from (numpy's global RandomState, Python's `random`), set from (pythonSeed, year) before each plan's allocation; NA seeds nothing |
-| `curveSource` | `"ws3YieldCurves"` | Where development type keys and yield curves come from: `"ws3YieldCurves"` (keys from the cohorts, curves from `ws3YieldCurves`) or `"yieldCurves"` (keys from `standInventory$curveID`, curves from `yieldCurves`; needs `useStandInventory = TRUE`). See below |
-| `missingCurveAction` | `"skip"` | A stand whose key has no curve: `"skip"` (left out, with a warning), `"fallback"` (another curve under its own key) or `"stop"`. See below |
+| `curveSource` | `"ws3YieldCurves"` | Where development type keys and yield curves come from: `"ws3YieldCurves"` (keys from the cohorts, curves from `ws3YieldCurves`) or `"yieldCurves"` (keys from `standInventory$curveID` of any curve provider, curves from `yieldCurves`, stands from the inventory alone; needs `useStandInventory = TRUE`). See below |
+| `missingCurveAction` | `"skip"` | A stand whose key has no curve: `"skip"` (left out, with a warning), `"fallback"` (another curve, from `curveFallbacks`, under its own key) or `"stop"` (after writing the report). See below |
 
 When other ws3 modules in the simulation read the period length too (e.g. `ws3Verify`, which reads `.globals$ws3PeriodLength`), set `ws3PeriodLength` through `.globals` so they all use the same value.
 
@@ -141,20 +142,37 @@ At the defaults nothing changes: each stand's development type key is
 stand whose key has no curve is left out of the plan with a warning.
 
 - `curveSource = "yieldCurves"` (needs `useStandInventory = TRUE`; the init stops otherwise): each stand's
-  key is `standInventory$curveID`, and the curves come from the shared `yieldCurves` table (`volume` by
-  `curveID` and `age`, `yieldCurvesToWs3()`). The ws3 development types are created in the order of first
-  appearance of `curveID` in the table, so a table written in the order of a `ws3YieldCurves` list, with an
-  inventory classified by `integrationSchemas::classifyStandsLandR()`, gives the identical plan.
-  Every pixel of a stand must have one `curveID` (the plan stops, naming the stands), and every `curveID`
-  must be three `|`-separated parts (the model's three development-type themes).
+  key is `standInventory$curveID`, from any curve provider (the LandR classifier, FEMIC, ...), and the curves
+  come from the shared `yieldCurves` table (`volume` by `curveID` and `age`, `yieldCurvesToWs3()`).
+  `ws3YieldCurves` and `speciesEcoregion` are not read, so the curve module that makes `ws3YieldCurves` can
+  be left out. The ws3 development types are created in the order of first appearance of `curveID` in the
+  table, so a table written in the order of a `ws3YieldCurves` list, with an inventory classified by
+  `integrationSchemas::classifyStandsLandR()`, gives the identical plan.
+  - **Stands from the inventory alone** (`curveStandsFromInventory()`): `standID`, `pixelIndex`, `age` and
+    `curveID`, with `pixelGroupMap` for the cells. No site quality is binned and no cohort is looked up, so a
+    stand may span pixel groups of different ecoregions or site qualities, and its leading species need not
+    have a cohort. Every pixel of a stand must have one age and one `curveID` (the plan stops, naming the
+    stands). Only the stands' order is read from `cohortData` when present (`cohortGroupOrder()`: the
+    default path's order, which sets the zone stands' block IDs the spatial allocation shuffles), so
+    LandR-keyed plans are unchanged.
+  - **ws3 keys** (`ws3CurveKeys()`): a `curveID` of three non-empty `|`-separated parts is the key's three
+    development-type themes, as today (`Pice_mar|high|E1`, FEMIC's `40|BWBS_AT+SW|M`); any other `curveID`
+    is the first theme with `_` for the other two (`RSYC_123` becomes `RSYC_123|_|_`). The zone theme is
+    added after these as before. The plan stops, naming them, on curve IDs ws3 cannot hold: empty or NA,
+    `|` in an ID that is not three parts, white space, a part `?` (ws3's mask wildcard), a first theme
+    `cutNotRegenerated` (reserved), two IDs on one key (`X` and `X|_|_`), or two development types on one
+    `ws3.common.hash_dt()` value. Characters such as `+`, `.`, `-` and `~` are fine.
 - `missingCurveAction = "fallback"`: `integrationSchemas::resolveCurves()` picks a curve for each missing
-  key (`curveFallbacksLandR()`: another site quality, another ecoregion, the same species, then the curve
-  with the most requested area), and the plan adds that curve under the missing key, so the stands keep
-  their own development type and no area is lost. `"stop"` stops, naming the missing keys and their areas.
+  key from the candidates of the `curveFallbacks` input (absent: `curveFallbacksLandR()`: another site
+  quality, another ecoregion, the same species), else the curve with the most requested area, and the plan
+  adds that curve under the missing key, so the stands keep their own development type and no area is lost.
+  A curve provider whose IDs are not LandR keys supplies its own `curveFallbacks`. `"stop"` writes the
+  report (below), then stops, naming the missing keys and their areas.
 - Unless both parameters are at their defaults, a plan with a missing key writes
-  `missingCurves_year<YYYY>.csv` to the output path: `curveID`, `usedCurveID` (empty when skipped),
-  `reason` (`site quality`, `ecoregion`, `species`, `generic` or `skipped`), `area` (ha), `nStands` and
-  `exampleStandIDs` (up to 10).
+  `missingCurves_year<YYYY>.csv` to the output path: `curveID` (as the provider names it), `usedCurveID`
+  (empty when skipped or stopped), `reason` (`site quality`, `ecoregion`, `species` or the reason a supplied
+  `curveFallbacks` gives, `generic`, `skipped` or `stopped`), `area` (ha), `nStands` and `exampleStandIDs`
+  (up to 10).
 - The cut-not-regenerated development type of `useHarvestConstraints` is added as before, and is never a
   fallback.
 - On these non-default settings the curves are refreshed at every plan: a development type whose curve

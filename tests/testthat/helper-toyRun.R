@@ -25,15 +25,16 @@ toyLandscape <- function() {
 ## Returns list(sim, outputPath, cuts, skipMessages, warnings, messages): cuts are the cells of each year's
 ## clearcut_<year>.tif; skipMessages the module's "planned cell(s) skipped" messages; warnings every
 ## warning the run gave; messages every message (not shown). A run that finishes expects no warning
-## except those matching the regular expression `allowWarnings`.
+## except those matching the regular expression `allowWarnings`. `outputPath` is the run's output
+## folder (a new temporary one by default), so a test can read it after a run that stops.
 toyRun <- function(moduleParams = list(), params = list(), objects = list(), end = 2021,
                    modulePath = bwhModulePath(), pauseAt = NULL, between = NULL,
-                   allowWarnings = NULL) {
+                   allowWarnings = NULL, outputPath = tempfile("bwhOut")) {
   withr::local_options(spades.useRequire = FALSE, spades.moduleCodeChecks = FALSE)
   params$biomass_ws3Harvest <- modifyList(list(ws3Horizon = 2L, ws3BaseYear = 2011L), moduleParams)
   objs <- toyLandscape()
   objs[names(objects)] <- objects   # whole objects replaced, not merged element by element
-  out <- tempfile("bwhOut")
+  out <- outputPath
   skipMessages <- character()
   msgs <- character()
   warns <- character()
