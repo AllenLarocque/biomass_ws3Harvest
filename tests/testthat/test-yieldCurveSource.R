@@ -374,3 +374,25 @@ test_that("at the defaults an existing missing-curve report is left alone; other
   run <- toyRun(list(missingCurveAction = "fallback"), end = 2021, pauseAt = 2020, between = stale)
   expect_false(file.exists(missingCurvesFile(run$outputPath, 2021)))   # nothing missing: removed
 })
+
+test_that("every stand losing its curve at a later plan (skip) plans no harvest, with warnings and the report", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  other <- list("Pice_ban|high|E1" = L$ws3YieldCurves[["Pice_mar|high|E1"]])
+  run <- ycRun(list(curveSource = "yieldCurves"), objects = list(yieldCurves = ycTable(L$ws3YieldCurves)),
+               between = function(sim) {
+                 sim$standInventory <- ycInventory(sim$cohortData, sim$pixelGroupMap, 2021)
+                 sim$yieldCurves <- ycTable(other)   # no stand's curve
+                 sim
+               },
+               allowWarnings = "left out of the plan|no stand with a yield curve to plan at year 2021")
+  expect_gt(sum(lengths(run$cuts[as.character(2011:2020)])), 0)   # the first plan cuts
+  expect_identical(run$cuts[["2021"]], integer())
+  expect_null(run$sim$ws3HarvestSchedule)
+  expect_true(any(grepl("left out of the plan", run$warnings)))
+  expect_true(any(grepl("no stand with a yield curve to plan at year 2021", run$warnings)))
+  rep <- data.table::fread(missingCurvesFile(run$outputPath, 2021))
+  expect_setequal(rep$curveID, c("Pice_mar|high|E1", "Pice_gla|high|E1"))
+  expect_true(all(rep$reason == "skipped"))
+})

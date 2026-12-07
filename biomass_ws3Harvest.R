@@ -577,6 +577,14 @@ def _ws3_ensure_dtype(fm, dtkey):
   if (resolveMissing) sim$.ws3AttachedCurves <- attached
 
   loadWs3Inventory(fm, inv, keys = if (resolveMissing) dtKeys else NULL)
+  ## on the curve-slot paths, every stand may have lost its curve since an earlier plan (skip): then
+  ## nothing is left to plan, as with no forest (the defaults keep earlier types and never get here)
+  if (resolveMissing && sum(inv$area_ha[inv$devTypeKey %in% dtKeys]) <= 0) {
+    warning("biomass_ws3Harvest: no stand with a yield curve to plan at year ", time(sim),
+            " — no harvest this period")
+    sim$ws3HarvestSchedule <- NULL
+    return(sim)
+  }
 
   # Register 'vol' in fm$ynames so compile_product() can substitute it.
   # add_ycomp() on a dtype does NOT update fm$ynames; compile_product() checks
