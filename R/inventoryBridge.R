@@ -43,6 +43,8 @@ buildWs3Inventory <- function(cohortData, pixelArea, periodLength,
   # minHarvestAge: minimum age, in years, for harvestable flag
   # extraThemes: names of columns of cohortData appended, in order, to the dev type key as
   #   further ws3 themes (e.g. the zone combination); none by default
+  # When cohortData has a `curveID` column (the stand table of curveSource "yieldCurves"), the dev
+  #   type key is that curveID (then the extraThemes) instead of speciesCode|site_quality|ecoregion
 
   stopifnot(
     is.data.table(cohortData),
@@ -63,7 +65,8 @@ buildWs3Inventory <- function(cohortData, pixelArea, periodLength,
   cd <- dominantCohort(cohortData)
 
   # Build dev type key for each cohort (scalar devTypeTupleKey called row-by-row)
-  cd[, devTypeKey  := mapply(devTypeTupleKey, speciesCode, site_quality, ecoregionGroup)]
+  if ("curveID" %in% names(cd)) cd[, devTypeKey := as.character(curveID)] else
+    cd[, devTypeKey  := mapply(devTypeTupleKey, speciesCode, site_quality, ecoregionGroup)]
   if (length(extraThemes))
     cd[, devTypeKey := do.call(paste, c(list(devTypeKey), lapply(.SD, as.character), sep = "|")),
        .SDcols = extraThemes]

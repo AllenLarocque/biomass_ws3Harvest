@@ -20,13 +20,20 @@ test_that("init and the first plan run with no sibling biomass_yieldTablesWS3 fo
   expect_true(inherits(run$sim$.ws3fm, "python.builtin.object"))
 })
 
-test_that("the copies match biomass_yieldTablesWS3's functions", {
+test_that("the copy of binSiteQuality() matches integrationSchemas::binSiteQuality()", {
+  ## site quality is part of the dev type key, so this module must bin it as the shared
+  ## classification rule (integrationSchemas::classifyStandsLandR(), and the curve providers) does
+  skip_if_not_installed("integrationSchemas")
+  theirs <- integrationSchemas::binSiteQuality
+  expect_identical(formals(binSiteQuality), formals(theirs))
+  expect_identical(deparse(body(binSiteQuality)), deparse(body(theirs)))
+})
+
+test_that("the copy of devTypeTupleKey() matches biomass_yieldTablesWS3's", {
   ## the dev type key must stay the one biomass_yieldTablesWS3 names its curves with
   sibling <- file.path("..", "..", "..", "biomass_yieldTablesWS3", "R")
   skip_if_not(dir.exists(sibling), "sibling biomass_yieldTablesWS3 folder not present")
   theirs <- new.env()
-  sys.source(file.path(sibling, "siteQuality.R"), envir = theirs)
   sys.source(file.path(sibling, "curveCache.R"), envir = theirs)
-  expect_identical(deparse(binSiteQuality), deparse(theirs$binSiteQuality))
   expect_identical(deparse(devTypeTupleKey), deparse(theirs$devTypeTupleKey))
 })

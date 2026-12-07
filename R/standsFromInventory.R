@@ -36,14 +36,19 @@ checkStandInventory <- function(standInventory, year = NULL) {
 # "pixelGroupMapCells" (ncell of pixelGroupMap). Rows with NA age or leadingSpecies are left out
 # (they are not planned). With `year`, the inventory must be for that year (checkStandInventory()).
 # Stops on pixelIndex outside 1..ncell(pixelGroupMap), duplicate pixelIndex, NA standID, and
-# planned pixels with no pixel group (NA or 0 in pixelGroupMap).
-inventoryPixels <- function(standInventory, pixelGroupMap, year = NULL) {
+# planned pixels with no pixel group (NA or 0 in pixelGroupMap). With `curveID = TRUE` (curveSource
+# "yieldCurves"), the result also has the inventory's `curveID` (character), and a planned pixel
+# with NA curveID, or an inventory with no curveID column, stops.
+inventoryPixels <- function(standInventory, pixelGroupMap, year = NULL, curveID = FALSE) {
   checkStandInventory(standInventory, year)
+  if (isTRUE(curveID) && !"curveID" %in% names(standInventory))
+    stop("standInventory has no curveID column (curveSource = \"yieldCurves\" reads it)")
   nCells <- terra::ncell(pixelGroupMap)
   inv <- data.table(pixelIndex = wholeIntegers(standInventory$pixelIndex, "pixelIndex"),
                     standID = wholeIntegers(standInventory$standID, "standID"),
                     age = as.numeric(standInventory$age),
                     leadingSpecies = as.character(standInventory$leadingSpecies))
+  if (isTRUE(curveID)) inv[, curveID := as.character(standInventory$curveID)]
   outside <- inv[is.na(pixelIndex) | pixelIndex < 1L | pixelIndex > nCells, pixelIndex]
   if (length(outside))
     stop("standInventory: ", length(outside), " pixelIndex value(s) outside 1..", nCells,
@@ -52,6 +57,9 @@ inventoryPixels <- function(standInventory, pixelGroupMap, year = NULL) {
   inv <- inv[!is.na(age) & !is.na(leadingSpecies)]
   if (anyNA(inv$standID))
     stop("standInventory: standID is NA where age and leadingSpecies are given")
+  if (isTRUE(curveID) && anyNA(inv$curveID))
+    stop("standInventory: ", sum(is.na(inv$curveID)), " pixel(s) with age and leadingSpecies have ",
+         "no curveID, e.g. pixelIndex ", paste(head(inv$pixelIndex[is.na(inv$curveID)], 5), collapse = ", "))
 
   if (any(inv$standID <= 0L)) inv[, blockID := match(standID, sort(unique(standID)))] else
     inv[, blockID := standID]
@@ -81,13 +89,15 @@ wholeIntegers <- function(x, name) {
 }
 
 # The inventoryPixels() of `x`, which is a standInventory or already an inventoryPixels() result
-asInventoryPixels <- function(x, pixelGroupMap) {
+asInventoryPixels <- function(x, pixelGroupMap, curveID = FALSE) {
   if (!is.null(attr(x, "pixelGroupMapCells"))) {
     if (!identical(attr(x, "pixelGroupMapCells"), terra::ncell(pixelGroupMap)))
       stop("inventory pixels were made for another pixelGroupMap")
+    if (isTRUE(curveID) && !"curveID" %in% names(x))
+      stop("inventory pixels were made without curveID (inventoryPixels(curveID = TRUE))")
     return(x)
   }
-  inventoryPixels(x, pixelGroupMap)
+  inventoryPixels(x, pixelGroupMap, curveID = curveID)
 }
 
 # standMapFromInventory(): SpatRaster like pixelGroupMap, holding each planned inventory pixel's
@@ -107,6 +117,10 @@ standMapFromInventory <- function(standInventory, pixelGroupMap) {
 #                   inventoryPixels() result
 #   cohortData      LandR cohorts with site_quality (binned by binSiteQuality)
 #   pixelGroupMap   SpatRaster of pixel groups
+#   curveID         FALSE (default): the stand table has no curveID column. TRUE (curveSource
+#                   "yieldCurves"): each stand's row carries the inventory's `curveID` (its development
+#                   type key in buildWs3Inventory() and buildInventoryRaster()), and a stand whose
+#                   pixels have more than one curveID stops, naming the stand IDs
 #
 # Each stand's row is the largest cohort of its leading species in its pixel group, with `age`
 # replaced by the inventory's age (floored to whole years when cohortData's age is integer) and
@@ -114,13 +128,14 @@ standMapFromInventory <- function(standInventory, pixelGroupMap) {
 # cohortData, then by block ID, as dominantCohort() orders pixel groups. Stops when a pixel's
 # leading species has no cohort in its pixel group, or when a stand has more than one age,
 # leading species, ecoregion or site quality.
-standsFromInventory <- function(standInventory, cohortData, pixelGroupMap) {
+standsFromInventory <- function(standInventory, cohortData, pixelGroupMap, curveID = FALSE) {
   stopifnot(is.data.table(cohortData), inherits(pixelGroupMap, "SpatRaster"),
             all(c("pixelGroup", "speciesCode", "ecoregionGroup", "age", "B", "site_quality")
                 %in% names(cohortData)))
-  inv <- data.table::copy(asInventoryPixels(standInventory, pixelGroupMap))
+  inv <- data.table::copy(asInventoryPixels(standInventory, pixelGroupMap, curveID = curveID))
   if (nrow(inv) == 0L) {
     out <- cohortData[0]
+    if (isTRUE(curveID)) out[, curveID := character()]
     data.table::setattr(out, "standLookup", data.table(blockID = integer(), standID = integer()))
     return(out)
   }
@@ -139,7 +154,7 @@ standsFromInventory <- function(standInventory, cohortData, pixelGroupMap) {
 
   # one age, species, ecoregion and site quality per stand; offenders looked up only on failure
   nStands <- data.table::uniqueN(inv$blockID)
-  for (col in c("age", "leadingSpecies", "ecoregionGroup", "site_quality")) {
+  for (col in c("age", "leadingSpecies", "ecoregionGroup", "site_quality", if (isTRUE(curveID)) "curveID")) {
     if (data.table::uniqueN(inv, by = c("blockID", col)) != nStands) {
       bad <- inv[, list(n = data.table::uniqueN(get(col))), by = list(blockID, standID)][n > 1L]
       stop("standInventory: stand(s) ", paste(head(bad$standID, 5), collapse = ", "),
@@ -149,7 +164,8 @@ standsFromInventory <- function(standInventory, cohortData, pixelGroupMap) {
   }
 
   # one row per stand: its first pixel's pixel group gives the cohort row
-  st <- inv[order(pixelIndex)][, .SD[1L], by = blockID, .SDcols = c("standID", "pixelGroup", "topRow", "age")]
+  st <- inv[order(pixelIndex)][, .SD[1L], by = blockID,
+                                .SDcols = c("standID", "pixelGroup", "topRow", "age", if (isTRUE(curveID)) "curveID")]
   pgOrder <- match(st$pixelGroup, unique(cohortData$pixelGroup))
   st <- st[order(pgOrder, blockID)]
   stands <- top[st$topRow]
@@ -158,6 +174,7 @@ standsFromInventory <- function(standInventory, cohortData, pixelGroupMap) {
   storage.mode(blockIDs) <- storage.mode(cohortData$pixelGroup)
   standAges <- if (is.integer(cohortData$age)) as.integer(floor(st$age)) else st$age
   stands[, `:=`(pixelGroup = blockIDs, age = standAges)]
+  if (isTRUE(curveID)) stands[, curveID := st$curveID]
   data.table::setattr(stands, "standLookup", data.table(blockID = st$blockID, standID = st$standID))
   stands[]
 }

@@ -5,13 +5,14 @@ defineModule(sim, list(
   keywords    = c("LandR", "WS3", "harvest", "wood supply"),
   authors     = person("Allen", "Larocque"),
   childModules = character(0),
-  version     = list(biomass_ws3Harvest = "0.1.0"),
+  version     = list(biomass_ws3Harvest = "0.2.0"),
   timeframe   = as.POSIXlt(c(NA, NA)),
   timeunit    = "year",
   citation    = list(),
   documentation = list(),
   reqdPkgs    = list("data.table", "terra", "reticulate",
-                     "AllenLarocque/disturbanceTable@1c7e598250e005df4d21762e9a79dccfc18b04e6 (>= 0.2.0)"),
+                     "AllenLarocque/disturbanceTable@1c7e598250e005df4d21762e9a79dccfc18b04e6 (>= 0.2.0)",
+                     "AllenLarocque/integrationSchemas@bae4783faeea98661b6e121f15d5a71e910a0be8 (>= 0.4.1)"),
   parameters  = bindrows(
     defineParameter("ws3Horizon",       "integer", 10L,   1L, 50L,
                     "Number of WS3 planning periods"),
@@ -81,7 +82,36 @@ defineModule(sim, list(
                           "`standInventory` (a data.table, read only then): one row per forested pixel",
                           "for one year: pixelIndex, standID, year, age, leadingSpecies (other columns,",
                           "e.g. stratum, curveID and volume, are not used, except yearsSinceDisturbance:",
-                          "see `useHarvestConstraints`)")),
+                          "see `useHarvestConstraints`, and curveID with `curveSource = \"yieldCurves\"`)")),
+    defineParameter("curveSource", "character", "ws3YieldCurves", NA, NA,
+                    paste("Where each stand's development type key and its yield curve come from.",
+                          "\"ws3YieldCurves\" (default): the key is speciesCode|site_quality|ecoregion of",
+                          "the stand's cohort (site quality binned from maxANPP) and the curves are the",
+                          "named list `ws3YieldCurves`, as before. \"yieldCurves\" (needs",
+                          "`useStandInventory = TRUE`; checked at init): the key is `standInventory`'s",
+                          "`curveID` and the curves are the shared `yieldCurves` table (column `volume`",
+                          "by `curveID` and `age`), whose curves become ws3 development types in the",
+                          "order of first appearance of curveID. Every pixel of a stand must have the",
+                          "same curveID (otherwise the plan stops, naming the stands), a planned pixel",
+                          "with NA curveID stops, and every curveID must be three '|'-separated parts",
+                          "(the ws3 model's three development-type themes), as the keys of",
+                          "integrationSchemas::classifyStandsLandR() are. The cut-not-regenerated",
+                          "development type of `useHarvestConstraints` is added as before")),
+    defineParameter("missingCurveAction", "character", "skip", NA, NA,
+                    paste("What the plan does with a stand whose key has no yield curve. \"skip\"",
+                          "(default): its area is left out of the plan, with a warning, as before.",
+                          "\"fallback\": integrationSchemas::resolveCurves() picks a curve with",
+                          "curveFallbacksLandR() (same species and ecoregion with another site quality,",
+                          "then same species and site quality in another ecoregion, then same species,",
+                          "then the curve with the most requested area), and that curve is added under",
+                          "the missing key, so the stand keeps its own development type; no area is",
+                          "lost (a message says how much area took a fallback). \"stop\": the plan",
+                          "stops, naming the missing keys and their areas. Unless both `curveSource` and",
+                          "`missingCurveAction` are at their defaults, every plan with a missing key",
+                          "writes missingCurves_year<YYYY>.csv to the output path: curveID,",
+                          "usedCurveID (empty when skipped), reason (\"site quality\", \"ecoregion\",",
+                          "\"species\", \"generic\" or \"skipped\"), area (ha), nStands and",
+                          "exampleStandIDs (up to 10). With the defaults no file is written")),
     defineParameter("useThlb", "logical", FALSE, NA, NA,
                     paste("If TRUE, `ws3Plan` reads `thlb`: only cells where it is 1 can be harvested",
                           "(NA, 0 and fractions below 1 are outside the timber harvesting land base).",
@@ -152,14 +182,22 @@ defineModule(sim, list(
     expectsInput("biomassMap",       "SpatRaster", "Total biomass raster",       "Biomass_core"),
     expectsInput("species",          "data.table", "Species parameters",         "Biomass_borealDataPrep"),
     expectsInput("speciesEcoregion", "data.table", "Species x ecoregion params", "Biomass_borealDataPrep"),
-    expectsInput("ws3YieldCurves",   "list",       "Yield curves per dev type",  "biomass_yieldTablesWS3"),
-    ## The four optional inputs below are read at event time only, so no module needs to create them
+    expectsInput("ws3YieldCurves",   "list",
+                 paste("Yield curves per dev type: a list named by speciesCode|site_quality|ecoregion,",
+                       "each a table of age and vol_m3ha. Read when `curveSource` is",
+                       "\"ws3YieldCurves\" (the default)"), "biomass_yieldTablesWS3"),
+    expectsInput("yieldCurves",      "data.table",
+                 paste("Optional; used only when `curveSource` is \"yieldCurves\". The shared yield",
+                       "curves (integrationSchemas::yieldCurvesColumns(), validated): one row per",
+                       "curveID and age; the plan reads curveID, age and volume (m3/ha)"), NA),
+    ## The optional inputs (yieldCurves and the four below) are read at event time only, so no module needs to create them
     ## before this module's init: the init only checks parameters and schedules events. When no module
     ## creates them, SpaDES may run this init early (with spades.allowInitDuringSimInit); that is harmless.
     expectsInput("standInventory",   "data.table",
                  paste("Optional; used only when `useStandInventory` is TRUE. One row per forested",
                        "pixel for one year: pixelIndex, standID, year, age, leadingSpecies (other",
-                       "columns, e.g. stratum, curveID and volume, are not used). An optional",
+                       "columns, e.g. stratum and volume, are not used). curveID is read when",
+                       "`curveSource` is \"yieldCurves\" (the stand's development type key). An optional",
                        "yearsSinceDisturbance column is used for `maxShareBelowAge` rules (see",
                        "`useHarvestConstraints`)"), NA),
     expectsInput("thlb",             "SpatRaster",
@@ -205,6 +243,7 @@ doEvent.biomass_ws3Harvest <- function(sim, eventTime, eventType) {
       if (isTRUE(P(sim)$writeDisturbanceTable) && length(P(sim)$harvestPrescription) != 1L)
         stop("harvestPrescription must be a single string (or NA_character_)")
       checkAreaTarget(P(sim)$harvestAreaTarget, P(sim)$harvestAreaTolerance)
+      checkCurveSource(P(sim)$curveSource, P(sim)$missingCurveAction, P(sim)$useStandInventory)
       prio <- c(P(sim)$planPriority, P(sim)$harvestPriority)
       if (length(P(sim)$planPriority) != 1L || length(P(sim)$harvestPriority) != 1L ||
           !is.numeric(prio) || !all(is.finite(prio)) || prio[1] >= prio[2])
@@ -347,6 +386,7 @@ del _fm, _ws3fm_init
   harvestPath <- file.path(outputPath(sim), "harvest")
   unlink(file.path(harvestPath, sprintf("clearcut_%d.tif",
                                         time(sim) + seq_len(P(sim)$ws3PeriodLength) - 1)))
+  unlink(missingCurvesFile(outputPath(sim), time(sim)))   # nor a stale missing-curve report
 
   ws3 <- reticulate::import("ws3")
   fm  <- sim$.ws3fm
@@ -365,22 +405,33 @@ del _fm, _ws3fm_init
   # the spatial allocation; by default ws3's (x resolution)^2 (cellArea NULL).
   # With useThlb or useHarvestConstraints, each stand is then split by the zone combination of its
   # cells (zoneStands()), and every cell counts as the mean true cell area, as with the inventory.
+  # With curveSource "yieldCurves", each inventory stand also carries its curveID, its development
+  # type key. Unless curveSource and missingCurveAction are both at their defaults, missing curves
+  # are resolved below (R/yieldCurveSource.R); `.standID` keeps each stand's ID for that report.
+  useCurveID     <- identical(P(sim)$curveSource, "yieldCurves")
+  resolveMissing <- useCurveID || !identical(P(sim)$missingCurveAction, "skip")
   stands   <- cd
   standMap <- sim$pixelGroupMap
   cellArea <- NULL
   useZones <- .ws3UseZones(sim)
+  if (resolveMissing) stands[, .standID := pixelGroup]
   if (isTRUE(P(sim)$useStandInventory)) {
     if (is.null(sim$standInventory))
       stop("useStandInventory is TRUE but standInventory is not supplied")
-    px <- inventoryPixels(sim$standInventory, sim$pixelGroupMap, year = time(sim))
+    px <- inventoryPixels(sim$standInventory, sim$pixelGroupMap, year = time(sim), curveID = useCurveID)
     if (nrow(px) == 0L) {
       message("biomass_ws3Harvest: standInventory has no pixels to plan at year ", time(sim),
               " — no harvest this period")
       sim$ws3HarvestSchedule <- NULL
       return(sim)
     }
-    stands    <- standsFromInventory(px, cd, sim$pixelGroupMap)
+    stands    <- standsFromInventory(px, cd, sim$pixelGroupMap, curveID = useCurveID)
     standMap  <- standMapFromInventory(px, sim$pixelGroupMap)
+    if (useCurveID) checkCurveThemes(stands$curveID, "standInventory")
+    if (resolveMissing) {
+      lookup <- attr(stands, "standLookup")
+      stands[, .standID := lookup$standID[match(pixelGroup, lookup$blockID)]]
+    }
   }
   ## with harvest constraints, cells this module cut that have no stand now count in their zones as
   ## young, aging, never-harvested stands (R/cutHistory.R)
@@ -422,6 +473,33 @@ del _fm, _ws3fm_init
   }
   extraThemes <- if (useZones) "zoneCombo" else character(0)
 
+  # The plan's yield curves, by development type key (without the zone combination)
+  if (useCurveID) {
+    if (is.null(sim$yieldCurves))
+      stop("curveSource is \"yieldCurves\" but yieldCurves is not supplied")
+    curves <- yieldCurvesToWs3(sim$yieldCurves)
+    checkCurveThemes(names(curves), "yieldCurves")
+  } else {
+    curves <- sim$ws3YieldCurves
+  }
+  if (nCut > 0L)   # the cut cells' development type: no volume
+    curves[[cutNotRegeneratedKey()]] <- cutNotRegeneratedCurve(reticulate::py_to_r(fm$max_age))
+  if (resolveMissing) {
+    resolved <- tryCatch(resolveStandCurves(stands, pixelArea, curves, P(sim)$missingCurveAction),
+                         error = function(e) stop("biomass_ws3Harvest: year ", time(sim), ": ",
+                                                  conditionMessage(e), call. = FALSE))
+    curves <- resolved$curves
+    if (nrow(resolved$missing)) {
+      f <- missingCurvesFile(outputPath(sim), time(sim))
+      dir.create(dirname(f), showWarnings = FALSE, recursive = TRUE)
+      data.table::fwrite(resolved$missing, f)
+      if (identical(P(sim)$missingCurveAction, "fallback"))
+        message("biomass_ws3Harvest: year ", time(sim), ": ", nrow(resolved$missing),
+                " curve ID(s) have no yield curve; ", round(sum(resolved$missing$area), 2),
+                " ha planned on fallback curves (", basename(f), ")")
+    }
+  }
+
   # ── 3. Build inventory table ────────────────────────────────────────────────
   inv <- buildWs3Inventory(stands, pixelArea,
     periodLength  = P(sim)$ws3PeriodLength,
@@ -456,9 +534,6 @@ def _ws3_ensure_dtype(fm, dtkey):
   ensure_dtype <- reticulate::py_eval("_ws3_ensure_dtype")
 
   # With zones, one development type per curve and zone combination of this plan's stands
-  curves <- sim$ws3YieldCurves
-  if (nCut > 0L)   # the cut cells' development type: no volume
-    curves[[cutNotRegeneratedKey()]] <- cutNotRegeneratedCurve(reticulate::py_to_r(fm$max_age))
   dtKeys <- names(curves)
   curveOf <- dtKeys
   if (useZones) {

@@ -1,5 +1,24 @@
 # biomass_ws3Harvest (development version)
 
+## Yield curves from the shared stand inventory and `yieldCurves` (0.2.0)
+
+* New parameter `curveSource` (`"ws3YieldCurves"`, the default: no change). With `"yieldCurves"` (needs
+  `useStandInventory = TRUE`, checked at init), each stand's development type key is
+  `standInventory$curveID` and its yield curve comes from the shared `yieldCurves` table
+  (`yieldCurvesToWs3()`, `R/yieldCurveSource.R`), with development types created in first-appearance
+  order of `curveID`. A stand whose pixels carry more than one `curveID` stops the plan, naming it.
+  With an inventory classified by `integrationSchemas::classifyStandsLandR()` and a table in the
+  order of `ws3YieldCurves`, the plan is identical to the default's.
+* New parameter `missingCurveAction` (`"skip"`, the default: the stand's area is left out with a
+  warning, as before; `"fallback"`: `integrationSchemas::resolveCurves()` names a curve, added under the
+  missing key; `"stop"`). Unless both parameters are at their defaults, a plan with missing keys writes
+  `missingCurves_year<YYYY>.csv` to the output path.
+* `standsFromInventory()`, `inventoryPixels()` gain `curveID = FALSE`; `buildWs3Inventory()` and
+  `buildInventoryRaster()` key development types by `curveID` when the stand table has that column.
+* New dependency: `integrationSchemas` (>= 0.4.1). `R/siteQuality.R` is now checked against
+  `integrationSchemas::binSiteQuality()` (`test-noSiblingSource.R`); the copies of `binSiteQuality()`
+  and `devTypeTupleKey()` stay while `"ws3YieldCurves"` is the default.
+
 ## Seeding ws3's Python random number generators
 
 * New parameter `pythonSeed` (`NA`, a no-op). ws3's spatial allocation
