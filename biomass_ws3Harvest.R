@@ -476,7 +476,7 @@ del _fm, _ws3fm_init
     ## per curveID (new block IDs; R/standsFromInventory.R)
     if (useCurveID) {
       px <- splitStandsByCurve(px)
-      if (attr(px, "nSplit") > 0L)
+      if (!is.null(attr(px, "nSplit")))
         message("biomass_ws3Harvest: year ", time(sim), ": ", attr(px, "nSplit"), " stand(s) with ",
                 "more than one curveID split into one stand per curveID (", data.table::uniqueN(px$blockID),
                 " stands planned)")

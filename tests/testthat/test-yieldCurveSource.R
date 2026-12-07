@@ -382,9 +382,9 @@ test_that("splitStandsByCurve() splits a stand by curveID, as zoneStands() split
   inv <- ycInventory(L$cohortData, L$pixelGroupMap, 2011)
   px <- inventoryPixels(inv, L$pixelGroupMap, curveID = TRUE)
   ## one curveID per stand: unchanged
-  same <- splitStandsByCurve(data.table::copy(px))
-  expect_identical(same$blockID, px$blockID)
-  expect_identical(attr(same, "nSplit"), 0L)
+  same <- splitStandsByCurve(px)
+  expect_identical(same, px)
+  expect_null(attr(same, "nSplit"))
   ## stand 2 (cells 26:50) with a second curveID on cells 41:50, stand 4 with a third on 76:80
   px2 <- inventoryPixels(data.table::copy(inv)[pixelIndex %in% 41:50, curveID := "B"][
     pixelIndex %in% 76:80, curveID := "C"], L$pixelGroupMap, curveID = TRUE)
@@ -395,6 +395,8 @@ test_that("splitStandsByCurve() splits a stand by curveID, as zoneStands() split
   expect_identical(unique(sp[pixelIndex %in% 76:80, blockID]), 4L)   # stand 4's first pixel is 76
   expect_identical(unique(sp[pixelIndex %in% 81:100, blockID]), 6L)
   expect_identical(sp$standID, px2$standID)                          # each part keeps its standID
+  expect_null(attr(px2, "nSplit"))                                   # the argument is left alone
+  expect_identical(unique(px2[pixelIndex %in% 41:50, blockID]), 2L)
   expect_identical(attr(sp, "pixelGroupMapCells"), attr(px2, "pixelGroupMapCells"))
   st <- curveStandsFromInventory(sp, L$pixelGroupMap)
   expect_identical(nrow(st), 6L)
@@ -404,6 +406,32 @@ test_that("splitStandsByCurve() splits a stand by curveID, as zoneStands() split
   ## the stand map holds the parts
   sm <- terra::values(standMapFromInventory(sp, L$pixelGroupMap), mat = FALSE)
   expect_identical(unique(sm[41:50]), 5L)
+  ## standIDs near the integer range: every block renumbered 1..n (standID, then first pixel)
+  big <- data.table::copy(inv)[, standID := .Machine$integer.max - 4L + standID][pixelIndex %in% 41:50, curveID := "B"]
+  pxB <- inventoryPixels(big, L$pixelGroupMap, curveID = TRUE)
+  expect_identical(max(pxB$blockID), .Machine$integer.max)
+  spB <- splitStandsByCurve(pxB)
+  expect_identical(attr(spB, "nSplit"), 1L)
+  expect_identical(sort(unique(spB$blockID)), 1:5)
+  expect_identical(unique(spB[pixelIndex %in% 1:25, blockID]), 1L)
+  expect_identical(unique(spB[pixelIndex %in% 26:40, blockID]), 2L)
+  expect_identical(unique(spB[pixelIndex %in% 41:50, blockID]), 3L)
+  expect_identical(unique(spB[pixelIndex %in% 76:100, blockID]), 5L)
+  stB <- curveStandsFromInventory(spB, L$pixelGroupMap)
+  lkB <- attr(stB, "standLookup")
+  expect_identical(lkB$standID[match(1:5, lkB$blockID)], .Machine$integer.max - 4L + c(1L, 2L, 2L, 3L, 4L))
+  ## the cut-not-regenerated stands' IDs come after the renumbered blocks
+  smB <- standMapFromInventory(spB, L$pixelGroupMap)
+  vals <- terra::values(smB, mat = FALSE); vals[c(1, 2)] <- NA
+  cuts <- addCutStands(stB, terra::setValues(smB, vals),
+                       recordCuts(recordCuts(NULL, 1L, 2005L), 2L, 2008L), 2011L)
+  expect_identical(cuts$nCells, 2L)
+  expect_identical(sort(tail(cuts$stands$pixelGroup, 2)), 6:7)
+  expect_false(anyNA(terra::values(cuts$standMap, mat = FALSE)[1:2]))
+  ## just below the range with room: the new ID comes after the largest
+  mid <- data.table::copy(inv)[, standID := 1000L * standID][pixelIndex %in% 41:50, curveID := "B"]
+  spM <- splitStandsByCurve(inventoryPixels(mid, L$pixelGroupMap, curveID = TRUE))
+  expect_identical(unique(spM[pixelIndex %in% 41:50, blockID]), 4001L)
   ## a stand with two ages still stops (not split by age)
   px3 <- inventoryPixels(data.table::copy(inv)[pixelIndex %in% 41:50, `:=`(curveID = "B", age = 99)],
                          L$pixelGroupMap, curveID = TRUE)

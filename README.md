@@ -157,7 +157,10 @@ stand whose key has no curve is left out of the plan with a warning.
     that classifies pixels, such as FEMIC by BEC zone and site index, within a LandR pixel group) is split
     into one stand per `curveID` (`splitStandsByCurve()`): the part with the stand's first pixel keeps its
     block ID, the others get new ones after the largest, and each part keeps its `standID` for the
-    missing-curve report; with zones the parts are then split by zone as any stand. Only the stands' order is read from
+    missing-curve report; with zones the parts are then split by zone as any stand. With very large standIDs
+    (new IDs near the integer range) all planned blocks are renumbered 1..n instead. A split part's block
+    ID is not stable between plans (it depends on that plan's splits), so band 3 of `inventory_<year>.tif`
+    is not comparable between years. Only the stands' order is read from
     `cohortData` and `speciesEcoregion` when both are present (`planGroupOrder()`: the pixel-group order of
     the default path's own binning call, run on their key columns only, which sets the zone stands' block IDs the spatial allocation
     shuffles), so LandR-keyed plans are unchanged; without them, stands are ordered by pixel group.

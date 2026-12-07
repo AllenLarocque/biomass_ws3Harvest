@@ -10,6 +10,9 @@
   report), and a message gives the number of stands split. Cause: with harvestIntegration the inventory's
   standID is the LandR pixel group, and FEMIC classifies per pixel (BEC zone, site index), so one pixel
   group can carry several curves (first TSA 40 run with FEMIC curves).
+* When the new block IDs would come within 100,000 of the integer range (very large standIDs; the room
+  is for the cut-not-regenerated stands' IDs), all planned blocks are renumbered 1..n instead, in order of
+  standID, then first pixel. Split parts' block IDs are not stable between plans.
 * A stand with more than one age still stops (stands are not split by age).
 * Stands with one `curveID` keep their block IDs, so LandR-keyed plans and the defaults are unchanged.
 

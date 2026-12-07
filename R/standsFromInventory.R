@@ -199,29 +199,36 @@ checkOnePerStand <- function(inv, cols) {
 # index) can give one standID (e.g. a LandR pixel group) several curves, and ws3 holds each block
 # in one development type. As zoneStands() splits stands by zone combination: of a split stand, the
 # part holding the stand's first pixel (lowest pixelIndex) keeps the stand's block ID, and the other
-# parts get new block IDs after the largest one, in order of standID, then of their first pixel. The
-# standID column is kept, so the stand lookup (block ID -> standID) still names each part's stand.
-# A stand with no second curveID keeps its block ID, so with one curveID per stand (LandR keys)
-# `px` is returned unchanged. Ages are checked per stand before the split: a stand with more than
-# one age stops, as before (it is not split by age). Attribute "nSplit": the number of stands split.
-splitStandsByCurve <- function(px) {
+# parts get new block IDs after the largest one, in order of standID, then of their first pixel.
+# When those IDs would come within `headroom` of the integer range (very large standIDs), every
+# planned block is renumbered 1..n instead, in order of standID, then first pixel (as inventoryPixels()
+# numbers blocks when a standID is <= 0); `headroom` keeps room above the largest block ID for the
+# IDs addCutStands() gives the cut-not-regenerated stands (one per cut year) after it. The standID
+# column is kept, so the stand lookup (block ID -> standID) still names each part's stand. Block
+# IDs of split parts are not stable between plans. A stand with no second curveID keeps its block
+# ID, so with one curveID per stand (LandR keys) `px` is returned unchanged (checked cheaply, as in
+# checkOnePerStand()). Ages are checked per stand before the split: a stand with more than one age
+# stops, as before (it is not split by age). Returns `px` itself when nothing splits; otherwise a new
+# table (the argument is not modified, its attributes included) with attribute "nSplit", the number
+# of stands split.
+splitStandsByCurve <- function(px, headroom = 1e5) {
   stopifnot("curveID" %in% names(px), !is.null(attr(px, "pixelGroupMapCells")))
   checkOnePerStand(px, "age")
+  nStands <- data.table::uniqueN(px$blockID)
+  if (data.table::uniqueN(px, by = c("blockID", "curveID")) == nStands) return(px)
   nCurves <- px[, list(n = data.table::uniqueN(curveID)), by = blockID]
   split <- nCurves$blockID[nCurves$n > 1L]
-  if (!length(split)) {
-    data.table::setattr(px, "nSplit", 0L)
-    return(px)
-  }
   out <- data.table::copy(px)
-  parts <- out[blockID %in% split, list(first = min(pixelIndex), standID = standID[1L]),
-               by = list(blockID, curveID)]
+  parts <- out[, list(first = min(pixelIndex), standID = standID[1L]), by = list(blockID, curveID)]
   data.table::setorderv(parts, c("standID", "first"))
   parts[, keep := first == min(first), by = blockID]
-  newIDs <- as.numeric(max(out$blockID)) + seq_len(sum(!parts$keep))
-  if (max(newIDs) > .Machine$integer.max) stop("splitStandsByCurve: too many block IDs")
-  parts[, newBlock := blockID]
-  parts[keep == FALSE, newBlock := as.integer(newIDs)]
+  nNew <- sum(!parts$keep)
+  if (as.numeric(max(out$blockID)) + nNew + headroom > .Machine$integer.max) {
+    parts[, newBlock := seq_len(.N)]   # renumber every block 1..n
+  } else {
+    parts[, newBlock := as.integer(blockID)]
+    parts[keep == FALSE, newBlock := as.integer(max(out$blockID)) + seq_len(nNew)]
+  }
   out[parts, blockID := i.newBlock, on = c("blockID", "curveID")]
   data.table::setattr(out, "pixelGroupMapCells", attr(px, "pixelGroupMapCells"))
   data.table::setattr(out, "nSplit", length(split))
