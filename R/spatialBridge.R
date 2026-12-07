@@ -12,6 +12,10 @@
 #   extraThemes character  — columns of cohortData that are further ws3 themes after the 3 dev
 #                              type columns (e.g. the zone combination); none by default
 #
+# With curveKeys = TRUE (curveSource "yieldCurves"), the 3 dev type themes are the
+# three '|'-separated parts of curveID instead (in the speciesCode, site_quality and ecoregionGroup
+# columns of hdt_table), as buildWs3Inventory() keys development types by curveID.
+#
 # Returns: list(path = character scalar, hdt_table = data.table(hash_val, speciesCode,
 #                                                                site_quality, ecoregionGroup,
 #                                                                <extraThemes>))
@@ -25,7 +29,7 @@
 # ForestRaster.__init__ identifies non-forest as band1 == 0.
 
 buildInventoryRaster <- function(cohortData, pixelGroupMap, period_length, base_year, out_dir,
-                                 extraThemes = character(0)) {
+                                 extraThemes = character(0), curveKeys = FALSE) {
   themeCols <- c("speciesCode", "site_quality", "ecoregionGroup", extraThemes)
   stopifnot(
     data.table::is.data.table(cohortData),
@@ -38,7 +42,15 @@ buildInventoryRaster <- function(cohortData, pixelGroupMap, period_length, base_
   )
 
   # ── 1. Dominant cohort per pixelGroup (max B) ─────────────────────────────
-  dom <- dominantCohort(cohortData)[, c("pixelGroup", themeCols, "age"), with = FALSE]
+  dom <- dominantCohort(cohortData)
+  if (isTRUE(curveKeys)) {
+    parts <- strsplit(as.character(dom$curveID), "|", fixed = TRUE)
+    if (any(lengths(parts) != 3L))
+      stop("buildInventoryRaster: curveID must be three '|'-separated parts")
+    dom[, c("speciesCode", "site_quality", "ecoregionGroup") :=
+          list(vapply(parts, `[`, "", 1L), vapply(parts, `[`, "", 2L), vapply(parts, `[`, "", 3L))]
+  }
+  dom <- dom[, c("pixelGroup", themeCols, "age"), with = FALSE]
 
   # ── 2. Hash unique dev type tuples via ws3.common.hash_dt ─────────────────
   # Import once; hash_dt(tuple) → numpy int32. py_to_r returns R numeric (double),

@@ -63,6 +63,7 @@ addCutStands <- function(stands, standMap, history, planYear) {
   if (is.numeric(ids)) storage.mode(newIDs) <- storage.mode(ids)
   new <- data.table(pixelGroup = newIDs, speciesCode = cutNotRegeneratedCode, site_quality = "none",
                     ecoregionGroup = "none", age = ages, B = 0)
+  if ("curveID" %in% names(stands)) new[, curveID := cutNotRegeneratedKey()]   # curveSource "yieldCurves"
   for (col in c("pixelGroup", "age", "B"))
     if (col %in% names(stands)) storage.mode(new[[col]]) <- storage.mode(stands[[col]])
   ids[h$pixelIndex] <- newIDs[match(h$age, ages)]

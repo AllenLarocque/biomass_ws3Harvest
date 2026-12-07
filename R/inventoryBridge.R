@@ -35,7 +35,7 @@ ws3PixelArea <- function(pixelGroupMap) {
 }
 
 buildWs3Inventory <- function(cohortData, pixelArea, periodLength,
-                               minHarvestAge = 40L, extraThemes = character(0)) {
+                               minHarvestAge = 40L, extraThemes = character(0), curveKeys = FALSE) {
   # cohortData must have columns: pixelGroup, speciesCode, ecoregionGroup,
   #   age, B, site_quality (pre-binned by binSiteQuality)
   # pixelArea: data.table(pixelGroup, area_ha)
@@ -43,6 +43,9 @@ buildWs3Inventory <- function(cohortData, pixelArea, periodLength,
   # minHarvestAge: minimum age, in years, for harvestable flag
   # extraThemes: names of columns of cohortData appended, in order, to the dev type key as
   #   further ws3 themes (e.g. the zone combination); none by default
+  # curveKeys: FALSE (default): the dev type key is speciesCode|site_quality|ecoregion (any curveID
+  #   column is ignored). TRUE (curveSource "yieldCurves"): it is the stand table's `curveID` column
+  #   (then the extraThemes)
 
   stopifnot(
     is.data.table(cohortData),
@@ -51,7 +54,8 @@ buildWs3Inventory <- function(cohortData, pixelArea, periodLength,
     all(c("pixelGroup", "area_ha") %in% names(pixelArea)),
     is.character(extraThemes), all(extraThemes %in% names(cohortData)),
     length(periodLength) == 1L, periodLength > 0,
-    length(minHarvestAge) == 1L, minHarvestAge >= 0
+    length(minHarvestAge) == 1L, minHarvestAge >= 0,
+    !isTRUE(curveKeys) || "curveID" %in% names(cohortData)
   )
 
   if (nrow(cohortData) == 0L) {
@@ -63,7 +67,8 @@ buildWs3Inventory <- function(cohortData, pixelArea, periodLength,
   cd <- dominantCohort(cohortData)
 
   # Build dev type key for each cohort (scalar devTypeTupleKey called row-by-row)
-  cd[, devTypeKey  := mapply(devTypeTupleKey, speciesCode, site_quality, ecoregionGroup)]
+  if (isTRUE(curveKeys)) cd[, devTypeKey := as.character(curveID)] else
+    cd[, devTypeKey  := mapply(devTypeTupleKey, speciesCode, site_quality, ecoregionGroup)]
   if (length(extraThemes))
     cd[, devTypeKey := do.call(paste, c(list(devTypeKey), lapply(.SD, as.character), sep = "|")),
        .SDcols = extraThemes]
@@ -85,10 +90,18 @@ buildWs3Inventory <- function(cohortData, pixelArea, periodLength,
 }
 
 # loadWs3Inventory(): replace the inventory held by a ws3 ForestModel with `inv`.
+# With `keys` (the development type keys of this plan's curves), rows of other keys are left out
+# too, although an earlier plan may have created their development type; counted in the warning.
 # Always period 0: ForestModel.reset() starts the plan from period 0's areas and discards the
 # others, so loading any other period leaves ws3 replanning from the first inventory it saw.
 # inv: data.table(devTypeKey, age_class, area_ha)
-loadWs3Inventory <- function(fm, inv) {
+loadWs3Inventory <- function(fm, inv, keys = NULL) {
+  dropped <- 0
+  if (!is.null(keys)) {
+    out <- !inv$devTypeKey %in% keys
+    dropped <- sum(inv$area_ha[out])
+    inv <- inv[!out]
+  }
   reticulate::py_run_string("
 def _ws3_load_inventory(fm, keys, ages, areas):
     for dt in fm.dtypes.values():
@@ -104,7 +117,7 @@ def _ws3_load_inventory(fm, keys, ages, areas):
 ")
   load_fn <- reticulate::py_eval("_ws3_load_inventory")
   missing <- reticulate::py_to_r(load_fn(fm, as.list(inv$devTypeKey), as.list(inv$age_class),
-                                         as.list(inv$area_ha)))
+                                         as.list(inv$area_ha))) + dropped
   if (missing > 0) {
     warning("loadWs3Inventory: ", round(missing, 2), " ha left out of the plan: ",
             "its development types have no yield curve")

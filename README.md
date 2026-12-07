@@ -25,18 +25,19 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `biomassMap` | `SpatRaster` | `Biomass_core` |
 | `species` | `data.table` | `Biomass_borealDataPrep` |
 | `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep` |
-| `ws3YieldCurves` | named list | `biomass_yieldTablesWS3` |
+| `ws3YieldCurves` | named list | `biomass_yieldTablesWS3`; read when `curveSource = "ws3YieldCurves"` (the default) |
+| `yieldCurves` | `data.table` | Optional; used only when `curveSource = "yieldCurves"`: the shared yield curves (`integrationSchemas` schema), one row per `curveID` and `age` |
 | `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
 | `standInventory` | `data.table` | Optional; used only when `useStandInventory = TRUE` |
 | `thlb` | `SpatRaster` | Optional; used only when `useThlb = TRUE`. 1 = in the timber harvesting land base |
 | `harvestConstraints` | `list` | Optional; used only when `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
 | `appliedDisturbances` | `data.table` | Optional; used only when `writeDisturbanceTable = TRUE`: the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
 
-The four optional inputs are read at event time only. The init builds nothing: it checks that Python
+The optional inputs (`yieldCurves`, `standInventory`, `thlb`, `harvestConstraints`, `appliedDisturbances`) are read at event time only. The init builds nothing: it checks that Python
 ws3 is available (stopping if not), checks the parameters and schedules the `ws3Plan` and `harvest`
 events, reads no other module's objects and puts no Python object in the simList. The ws3 model is built at the first `ws3Plan`.
 
-No LandR module creates these four, so SpaDES may run this module's init early: with
+No LandR module creates these, so SpaDES may run this module's init early: with
 `spades.allowInitDuringSimInit = TRUE` (SpaDES.core's default is `FALSE`) it runs during `simInit()`, and
 the load order may place it before the LandR modules. That is harmless, since the init depends on nothing
 the other modules make, and no Python object sits in the simList while their inits run (or are cached).
@@ -68,6 +69,8 @@ the other modules make, and no Python object sits in the simList while their ini
 | `planPriority` | `2` | Event priority of `ws3Plan` |
 | `harvestPriority` | `2.5` | Event priority of `harvest` |
 | `pythonSeed` | `NA` | Seed of the Python random number generators ws3's spatial allocation draws from (numpy's global RandomState, Python's `random`), set from (pythonSeed, year) before each plan's allocation; NA seeds nothing |
+| `curveSource` | `"ws3YieldCurves"` | Where development type keys and yield curves come from: `"ws3YieldCurves"` (keys from the cohorts, curves from `ws3YieldCurves`) or `"yieldCurves"` (keys from `standInventory$curveID`, curves from `yieldCurves`; needs `useStandInventory = TRUE`). See below |
+| `missingCurveAction` | `"skip"` | A stand whose key has no curve: `"skip"` (left out, with a warning), `"fallback"` (another curve under its own key) or `"stop"`. See below |
 
 When other ws3 modules in the simulation read the period length too (e.g. `ws3Verify`, which reads `.globals$ws3PeriodLength`), set `ws3PeriodLength` through `.globals` so they all use the same value.
 
@@ -130,6 +133,35 @@ cells, the fire module must record its burns as applied rows of the disturbance 
   applies `disturbanceTable`.
 - **Fire through the disturbance table.** For the planned-row skips to see a fire, the fire must be
   recorded as applied rows (`appliedDisturbances`); see above.
+
+### Yield curve source (`curveSource`, `missingCurveAction`)
+
+At the defaults nothing changes: each stand's development type key is
+`speciesCode|site_quality|ecoregion` of its cohort, the curves are the named list `ws3YieldCurves`, and a
+stand whose key has no curve is left out of the plan with a warning.
+
+- `curveSource = "yieldCurves"` (needs `useStandInventory = TRUE`; the init stops otherwise): each stand's
+  key is `standInventory$curveID`, and the curves come from the shared `yieldCurves` table (`volume` by
+  `curveID` and `age`, `yieldCurvesToWs3()`). The ws3 development types are created in the order of first
+  appearance of `curveID` in the table, so a table written in the order of a `ws3YieldCurves` list, with an
+  inventory classified by `integrationSchemas::classifyStandsLandR()`, gives the identical plan.
+  Every pixel of a stand must have one `curveID` (the plan stops, naming the stands), and every `curveID`
+  must be three `|`-separated parts (the model's three development-type themes).
+- `missingCurveAction = "fallback"`: `integrationSchemas::resolveCurves()` picks a curve for each missing
+  key (`curveFallbacksLandR()`: another site quality, another ecoregion, the same species, then the curve
+  with the most requested area), and the plan adds that curve under the missing key, so the stands keep
+  their own development type and no area is lost. `"stop"` stops, naming the missing keys and their areas.
+- Unless both parameters are at their defaults, a plan with a missing key writes
+  `missingCurves_year<YYYY>.csv` to the output path: `curveID`, `usedCurveID` (empty when skipped),
+  `reason` (`site quality`, `ecoregion`, `species`, `generic` or `skipped`), `area` (ha), `nStands` and
+  `exampleStandIDs` (up to 10).
+- The cut-not-regenerated development type of `useHarvestConstraints` is added as before, and is never a
+  fallback.
+- On these non-default settings the curves are refreshed at every plan: a development type whose curve
+  differs from this plan's (a fallback whose real curve has arrived, say) gets this plan's curve, and a key
+  with no curve this plan is left out even if an earlier plan created it (when that leaves nothing to
+  plan, the plan gives no harvest, with a warning, as with no forest). At the defaults a development type
+  keeps the curve it got when first created, and no report file is created or removed.
 
 ### THLB and harvest constraints (`useThlb`, `useHarvestConstraints`)
 
@@ -209,6 +241,7 @@ biomass_ws3Harvest/
     ├── plannedRows.R        # planned rows for disturbanceTable, and which planned cells to skip
     ├── constraintInputs.R   # reads thlb and harvestConstraints; splits stands by zone combination
     ├── cutHistory.R         # this module's cut cells, kept across plans for the zone shares
+    ├── yieldCurveSource.R   # curveSource / missingCurveAction: yieldCurves table, missing curves
     ├── ws3Constraints.R     # harvest-constraint rules inside the ws3 model
     └── actionDispatch.R     # extensible action registry (clearcut; partial cut slot ready)
 ```
@@ -238,7 +271,7 @@ params = list(
 
 ## Dependencies
 
-- R: `SpaDES.core`, `data.table`, `terra`, `reticulate`
+- R: `SpaDES.core`, `data.table`, `terra`, `reticulate`, `disturbanceTable`, `integrationSchemas` (>= 0.4.1)
 - Python: `ws3` — install with `pip install ws3`
 - [`biomass_yieldTablesWS3`](https://github.com/AllenLarocque/biomass_yieldTablesWS3) — must run before this module each period (ensured by event priority)
 
