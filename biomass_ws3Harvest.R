@@ -12,7 +12,7 @@ defineModule(sim, list(
   documentation = list(),
   reqdPkgs    = list("data.table", "terra", "reticulate",
                      "AllenLarocque/disturbanceTable@1c7e598250e005df4d21762e9a79dccfc18b04e6 (>= 0.2.0)",
-                     "AllenLarocque/integrationSchemas@bae4783faeea98661b6e121f15d5a71e910a0be8 (>= 0.4.1)"),
+                     "AllenLarocque/integrationSchemas@01338509071db53fe0e07d57b9ca8772f06f9ada (>= 0.4.2)"),
   parameters  = bindrows(
     defineParameter("ws3Horizon",       "integer", 10L,   1L, 50L,
                     "Number of WS3 planning periods"),

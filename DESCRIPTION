@@ -12,12 +12,12 @@ Imports:
     terra,
     reticulate,
     disturbanceTable (>= 0.2.0),
-    integrationSchemas (>= 0.4.1)
+    integrationSchemas (>= 0.4.2)
 Suggests:
     testthat (>= 3.0.0),
     withr,
     SpaDES.core
 Remotes:
     AllenLarocque/disturbanceTable@1c7e598250e005df4d21762e9a79dccfc18b04e6,
-    AllenLarocque/integrationSchemas@bae4783faeea98661b6e121f15d5a71e910a0be8
+    AllenLarocque/integrationSchemas@01338509071db53fe0e07d57b9ca8772f06f9ada
 Config/testthat/edition: 3

@@ -127,7 +127,7 @@ test_that("curveSource and missingCurveAction are declared, with today's behavio
   expect_identical(prm$default[[match("curveSource", prm$paramName)]], "ws3YieldCurves")
   expect_identical(prm$default[[match("missingCurveAction", prm$paramName)]], "skip")
   expect_true("yieldCurves" %in% md$inputObjects$objectName)
-  expect_true(any(grepl("integrationSchemas@bae4783", unlist(md$reqdPkgs), fixed = TRUE)))
+  expect_true(any(grepl("integrationSchemas@0133850", unlist(md$reqdPkgs), fixed = TRUE)))
 })
 
 test_that("curveSource = \"yieldCurves\" with useStandInventory = FALSE stops at init", {
