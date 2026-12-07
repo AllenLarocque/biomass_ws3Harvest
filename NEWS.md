@@ -13,8 +13,14 @@
   warning, as before; `"fallback"`: `integrationSchemas::resolveCurves()` names a curve, added under the
   missing key; `"stop"`). Unless both parameters are at their defaults, a plan with missing keys writes
   `missingCurves_year<YYYY>.csv` to the output path.
+* Unless both parameters are at their defaults, each plan re-attaches a development type's curve
+  where this plan's curve differs from the one it holds (e.g. a fallback whose real curve has
+  arrived), and leaves out stands whose key has no curve this plan even when an earlier plan created
+  their development type, so the model uses what the plan's report says. At the defaults a
+  development type keeps the curve it got when created, as before.
 * `standsFromInventory()`, `inventoryPixels()` gain `curveID = FALSE`; `buildWs3Inventory()` and
-  `buildInventoryRaster()` key development types by `curveID` when the stand table has that column.
+  `buildInventoryRaster()` gain `curveKeys = FALSE` (key development types by the stand table's
+  `curveID`); at the defaults a `curveID` column in `cohortData` is ignored.
 * New dependency: `integrationSchemas` (>= 0.4.1). `R/siteQuality.R` is now checked against
   `integrationSchemas::binSiteQuality()` (`test-noSiblingSource.R`); the copies of `binSiteQuality()`
   and `devTypeTupleKey()` stay while `"ws3YieldCurves"` is the default.

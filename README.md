@@ -157,6 +157,10 @@ stand whose key has no curve is left out of the plan with a warning.
   `exampleStandIDs` (up to 10).
 - The cut-not-regenerated development type of `useHarvestConstraints` is added as before, and is never a
   fallback.
+- On these non-default settings the curves are refreshed at every plan: a development type whose curve
+  differs from this plan's (a fallback whose real curve has arrived, say) gets this plan's curve, and a key
+  with no curve this plan is left out even if an earlier plan created it. At the defaults a development type
+  keeps the curve it got when first created, and no report file is created or removed.
 
 ### THLB and harvest constraints (`useThlb`, `useHarvestConstraints`)
 

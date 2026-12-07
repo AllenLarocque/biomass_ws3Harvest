@@ -12,7 +12,7 @@
 #   extraThemes character  — columns of cohortData that are further ws3 themes after the 3 dev
 #                              type columns (e.g. the zone combination); none by default
 #
-# When cohortData has a `curveID` column (curveSource "yieldCurves"), the 3 dev type themes are the
+# With curveKeys = TRUE (curveSource "yieldCurves"), the 3 dev type themes are the
 # three '|'-separated parts of curveID instead (in the speciesCode, site_quality and ecoregionGroup
 # columns of hdt_table), as buildWs3Inventory() keys development types by curveID.
 #
@@ -29,7 +29,7 @@
 # ForestRaster.__init__ identifies non-forest as band1 == 0.
 
 buildInventoryRaster <- function(cohortData, pixelGroupMap, period_length, base_year, out_dir,
-                                 extraThemes = character(0)) {
+                                 extraThemes = character(0), curveKeys = FALSE) {
   themeCols <- c("speciesCode", "site_quality", "ecoregionGroup", extraThemes)
   stopifnot(
     data.table::is.data.table(cohortData),
@@ -43,7 +43,7 @@ buildInventoryRaster <- function(cohortData, pixelGroupMap, period_length, base_
 
   # ── 1. Dominant cohort per pixelGroup (max B) ─────────────────────────────
   dom <- dominantCohort(cohortData)
-  if ("curveID" %in% names(dom)) {
+  if (isTRUE(curveKeys)) {
     parts <- strsplit(as.character(dom$curveID), "|", fixed = TRUE)
     if (any(lengths(parts) != 3L))
       stop("buildInventoryRaster: curveID must be three '|'-separated parts")

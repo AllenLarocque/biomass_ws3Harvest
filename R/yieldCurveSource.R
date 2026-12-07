@@ -56,10 +56,10 @@ checkCurveThemes <- function(keys, what) {
   invisible(TRUE)
 }
 
-# standCurveKeys(): each stand's curve key: its `curveID` when the stand table has that column,
-# otherwise devTypeTupleKey() of its species, site quality and ecoregion (buildWs3Inventory()'s key)
-standCurveKeys <- function(stands) {
-  if ("curveID" %in% names(stands)) return(as.character(stands$curveID))
+# standCurveKeys(): each stand's curve key: its `curveID` with curveKeys = TRUE, otherwise
+# devTypeTupleKey() of its species, site quality and ecoregion (buildWs3Inventory()'s key)
+standCurveKeys <- function(stands, curveKeys = FALSE) {
+  if (isTRUE(curveKeys)) return(as.character(stands$curveID))
   as.character(mapply(devTypeTupleKey, stands$speciesCode, stands$site_quality, stands$ecoregionGroup,
                       USE.NAMES = FALSE))
 }
@@ -72,6 +72,7 @@ standCurveKeys <- function(stands) {
 #   pixelArea  data.table(pixelGroup, area_ha)
 #   curves     named list of curves (yieldCurvesToWs3() or ws3YieldCurves, plus the cut curve)
 #   action     missingCurveAction
+#   curveKeys  TRUE when the keys are the stand table's curveID (curveSource "yieldCurves")
 #
 # Each stand is counted once, under its dominant row (as buildWs3Inventory() does). Returns
 # list(curves, missing): with "fallback", `curves` gets each missing key, after the others, holding
@@ -79,10 +80,10 @@ standCurveKeys <- function(stands) {
 # usedCurveID, reason, area) plus nStands and exampleStandIDs (up to 10, space-separated), one row
 # per missing key in order of the stands; zero rows when none is missing. "stop" stops, naming them.
 # The cut-not-regenerated curve (zero volume) is never offered as a fallback.
-resolveStandCurves <- function(stands, pixelArea, curves, action) {
+resolveStandCurves <- function(stands, pixelArea, curves, action, curveKeys = FALSE) {
   st <- dominantCohort(stands)
   st <- st[st$speciesCode != cutNotRegeneratedCode]
-  key <- standCurveKeys(st)
+  key <- standCurveKeys(st, curveKeys)
   area <- pixelArea$area_ha[match(st$pixelGroup, pixelArea$pixelGroup)]
   area[is.na(area)] <- 0
   available <- setdiff(names(curves), cutNotRegeneratedKey())

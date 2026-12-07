@@ -32,16 +32,18 @@ renamedCurves <- function(curves = toyLandscape()$ws3YieldCurves) {
 }
 
 ## a toy run with the inventory; the inventory is rebuilt for the second plan (2021)
-ycRun <- function(moduleParams = list(), objects = list(), bins = c(0.33, 0.67), end = 2021, ...) {
+## (or `between(sim)` does, when given)
+ycRun <- function(moduleParams = list(), objects = list(), bins = c(0.33, 0.67), end = 2021,
+                  between = NULL, ...) {
   L <- toyLandscape()
   inv <- ycInventory(L$cohortData, L$pixelGroupMap, 2011, bins = bins)
+  if (is.null(between)) between <- function(sim) {
+    sim$standInventory <- ycInventory(sim$cohortData, sim$pixelGroupMap, 2021, bins = bins)
+    sim
+  }
   toyRun(modifyList(list(useStandInventory = TRUE), moduleParams),
          objects = c(list(standInventory = inv), objects),
-         pauseAt = if (end > 2020) 2020 else NULL, end = end,
-         between = function(sim) {
-           sim$standInventory <- ycInventory(sim$cohortData, sim$pixelGroupMap, 2021, bins = bins)
-           sim
-         }, ...)
+         pauseAt = if (end > 2020) 2020 else NULL, end = end, between = between, ...)
 }
 
 lpForestArea <- function(fm) reticulate::py_to_r(reticulate::py_eval(
@@ -97,13 +99,17 @@ test_that("standsFromInventory(curveID = TRUE) carries curveID, and stops on a s
                                    curveID = TRUE), "1 pixel\\(s\\) with age and leadingSpecies have no curveID")
 })
 
-test_that("buildWs3Inventory() keys development types by curveID when the stand table has it", {
+test_that("buildWs3Inventory(curveKeys = TRUE) keys development types by curveID; otherwise it is ignored", {
   st <- data.table(pixelGroup = 1:2, speciesCode = "Pice_mar", ecoregionGroup = "E1", age = 60L,
                    B = 1, site_quality = "high", curveID = c("A|b|c", "D|e|f"))
-  inv <- buildWs3Inventory(st, data.table(pixelGroup = 1:2, area_ha = c(3, 4)), periodLength = 10L)
+  area <- data.table(pixelGroup = 1:2, area_ha = c(3, 4))
+  inv <- buildWs3Inventory(st, area, periodLength = 10L, curveKeys = TRUE)
   expect_identical(inv$devTypeKey, c("A|b|c", "D|e|f"))
-  expect_identical(buildWs3Inventory(st[, -"curveID"], data.table(pixelGroup = 1:2, area_ha = c(3, 4)),
-                                     periodLength = 10L)[, devTypeKey], "Pice_mar|high|E1")
+  ## by default a curveID column is ignored
+  expect_identical(buildWs3Inventory(st, area, periodLength = 10L),
+                   buildWs3Inventory(st[, -"curveID"], area, periodLength = 10L))
+  expect_identical(buildWs3Inventory(st, area, periodLength = 10L)[, devTypeKey], "Pice_mar|high|E1")
+  expect_error(buildWs3Inventory(st[, -"curveID"], area, periodLength = 10L, curveKeys = TRUE))
 })
 
 test_that("checkCurveThemes() wants three '|'-separated parts", {
@@ -268,4 +274,103 @@ test_that("fallback works with ws3YieldCurves too (keys from the cohorts)", {
   ref <- toyRun(end = 2011)
   expect_identical(toyRunState(run)$ws3HarvestSchedule, toyRunState(ref)$ws3HarvestSchedule)
   expect_false(file.exists(missingCurvesFile(ref$outputPath, 2011)))   # defaults: no report
+})
+
+## ── fix round 1: curves across plans, defaults ignore a curveID column and touch no report ──
+
+## the curve ws3 holds for development type `key` ("a|b|c"), at `ages`
+modelVol <- function(fm, key, ages) {
+  f <- reticulate::py_eval("lambda fm, k, a: [float(fm.dt(tuple(k.split('|'))).ycomp('vol')[int(x)]) for x in a]")
+  unlist(reticulate::py_to_r(f(fm, key, as.list(as.integer(ages)))))
+}
+
+test_that("a fallback curve is replaced by the real curve when it arrives at a later plan", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  half <- renamedCurves()
+  half[["Pice_gla|med|E1"]]$vol_m3ha <- half[["Pice_gla|med|E1"]]$vol_m3ha / 2
+  run <- ycRun(list(curveSource = "yieldCurves", missingCurveAction = "fallback"),
+               objects = list(yieldCurves = ycTable(half)), end = 2020)
+  fm1 <- run$sim$.ws3fm
+  expect_equal(modelVol(fm1, "Pice_gla|high|E1", 100), 144)   # the fallback (half of 288)
+  ## second plan: the real curve is in the table (and the fallback curve still is)
+  run2 <- ycRun(list(curveSource = "yieldCurves", missingCurveAction = "fallback"),
+                objects = list(yieldCurves = ycTable(half)), end = 2021,
+                between = function(sim) {
+                  sim$standInventory <- ycInventory(sim$cohortData, sim$pixelGroupMap, 2021)
+                  sim$yieldCurves <- ycTable(c(half, L$ws3YieldCurves["Pice_gla|high|E1"]))
+                  sim
+                })
+  expect_true(file.exists(missingCurvesFile(run2$outputPath, 2011)))
+  expect_false(file.exists(missingCurvesFile(run2$outputPath, 2021)))   # nothing missing in 2021
+  expect_equal(modelVol(run2$sim$.ws3fm, "Pice_gla|high|E1", c(80, 100)), c(216, 288))
+  expect_equal(modelVol(run2$sim$.ws3fm, "Pice_gla|med|E1", 100), 144)
+})
+
+test_that("a curve present at the first plan and missing at the next is skipped or replaced, as reported", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  tenth <- renamedCurves()
+  tenth[["Pice_gla|med|E1"]]$vol_m3ha <- tenth[["Pice_gla|med|E1"]]$vol_m3ha / 10
+  at2021 <- new.env()
+  later <- function(sim) {
+    sim$standInventory <- ycInventory(sim$cohortData, sim$pixelGroupMap, 2021)
+    sim$yieldCurves <- ycTable(tenth)   # Pice_gla|high|E1 gone, Pice_gla|med|E1 at a tenth
+    at2021$inv <- sim$standInventory
+    at2021$pgm <- sim$pixelGroupMap
+    sim
+  }
+  ## skip: the 2021 plan leaves Pice_gla's stands out, with the warning, although 2011 made their type
+  skip <- ycRun(list(curveSource = "yieldCurves"), objects = list(yieldCurves = ycTable(L$ws3YieldCurves)),
+                between = later, allowWarnings = "ha left out of the plan: its development types have no yield curve")
+  expect_true(any(grepl("left out of the plan", skip$warnings)))
+  rep <- data.table::fread(missingCurvesFile(skip$outputPath, 2021))
+  expect_identical(rep$reason, "skipped")
+  expect_false(file.exists(missingCurvesFile(skip$outputPath, 2011)))
+  ## the 2021 model holds only the Pice_mar stands' area
+  cellArea <- attr(ws3StandArea(standMapFromInventory(at2021$inv, at2021$pgm)), "cellArea_ha")
+  nMar <- sum(at2021$inv$leadingSpecies == "Pice_mar")
+  expect_lt(nMar, nrow(at2021$inv))
+  expect_equal(lpForestArea(skip$sim$.ws3fm), nMar * cellArea, tolerance = 1e-9)
+  ## fallback: the 2021 plan's model holds the reported fallback curve
+  fb <- ycRun(list(curveSource = "yieldCurves", missingCurveAction = "fallback"),
+              objects = list(yieldCurves = ycTable(L$ws3YieldCurves)), between = later)
+  rep <- data.table::fread(missingCurvesFile(fb$outputPath, 2021))
+  expect_identical(rep$usedCurveID, "Pice_gla|med|E1")
+  expect_equal(modelVol(fb$sim$.ws3fm, "Pice_gla|high|E1", 80), 21.6)
+})
+
+test_that("at the defaults a curveID column in cohortData is ignored", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  cd <- data.table::copy(L$cohortData)[, curveID := "other|med|E1"]
+  ref <- toyRun(end = 2021)
+  run <- toyRun(objects = list(cohortData = cd), end = 2021)
+  st <- toyRunState(run); stRef <- toyRunState(ref)
+  st$cohortData$curveID <- NULL
+  expect_identical(st, stRef)
+  ## and with the inventory, on the ws3YieldCurves path
+  inv <- ycInventory(L$cohortData, L$pixelGroupMap, 2011)
+  refInv <- toyRun(list(useStandInventory = TRUE), objects = list(standInventory = inv), end = 2020)
+  runInv <- toyRun(list(useStandInventory = TRUE), objects = list(standInventory = inv, cohortData = cd),
+                   end = 2020)
+  expect_identical(runInv$cuts, refInv$cuts)
+  expect_identical(toyRunState(runInv)$ws3HarvestSchedule, toyRunState(refInv)$ws3HarvestSchedule)
+})
+
+test_that("at the defaults an existing missing-curve report is left alone; other settings replace it", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  stale <- function(sim) {
+    f <- missingCurvesFile(SpaDES.core::outputPath(sim), 2021)
+    writeLines("stale", f)
+    sim
+  }
+  run <- toyRun(end = 2021, pauseAt = 2020, between = stale)
+  expect_identical(readLines(missingCurvesFile(run$outputPath, 2021)), "stale")
+  run <- toyRun(list(missingCurveAction = "fallback"), end = 2021, pauseAt = 2020, between = stale)
+  expect_false(file.exists(missingCurvesFile(run$outputPath, 2021)))   # nothing missing: removed
 })

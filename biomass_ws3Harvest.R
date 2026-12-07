@@ -386,7 +386,9 @@ del _fm, _ws3fm_init
   harvestPath <- file.path(outputPath(sim), "harvest")
   unlink(file.path(harvestPath, sprintf("clearcut_%d.tif",
                                         time(sim) + seq_len(P(sim)$ws3PeriodLength) - 1)))
-  unlink(missingCurvesFile(outputPath(sim), time(sim)))   # nor a stale missing-curve report
+  # nor a stale missing-curve report, on the paths that write one (the defaults touch no such file)
+  if (identical(P(sim)$curveSource, "yieldCurves") || !identical(P(sim)$missingCurveAction, "skip"))
+    unlink(missingCurvesFile(outputPath(sim), time(sim)))
 
   ws3 <- reticulate::import("ws3")
   fm  <- sim$.ws3fm
@@ -485,7 +487,8 @@ del _fm, _ws3fm_init
   if (nCut > 0L)   # the cut cells' development type: no volume
     curves[[cutNotRegeneratedKey()]] <- cutNotRegeneratedCurve(reticulate::py_to_r(fm$max_age))
   if (resolveMissing) {
-    resolved <- tryCatch(resolveStandCurves(stands, pixelArea, curves, P(sim)$missingCurveAction),
+    resolved <- tryCatch(resolveStandCurves(stands, pixelArea, curves, P(sim)$missingCurveAction,
+                                            curveKeys = useCurveID),
                          error = function(e) stop("biomass_ws3Harvest: year ", time(sim), ": ",
                                                   conditionMessage(e), call. = FALSE))
     curves <- resolved$curves
@@ -504,7 +507,8 @@ del _fm, _ws3fm_init
   inv <- buildWs3Inventory(stands, pixelArea,
     periodLength  = P(sim)$ws3PeriodLength,
     minHarvestAge = P(sim)$ws3MinHarvestAge,
-    extraThemes   = extraThemes
+    extraThemes   = extraThemes,
+    curveKeys     = useCurveID
   )
 
   if (sum(inv$area_ha) <= 0) {
@@ -541,26 +545,38 @@ def _ws3_ensure_dtype(fm, dtkey):
     curveOf <- rep(dtKeys, each = length(combos))
     dtKeys  <- paste(curveOf, rep(combos, times = length(names(curves))), sep = "|")
   }
+  # The ws3 model lives across plans. By default a development type gets its curve when it is
+  # created and keeps it (as before). Unless curveSource and missingCurveAction are both at their
+  # defaults, the curve a development type holds is recorded (sim$.ws3AttachedCurves, by full key)
+  # and replaced at each plan where this plan's curve differs (a fallback whose real curve has
+  # arrived, or another fallback), and stands whose key has no curve this plan are left out even if
+  # an earlier plan created their development type, so the model uses what this plan's report says.
+  attached <- if (resolveMissing && !is.null(sim$.ws3AttachedCurves)) sim$.ws3AttachedCurves else list()
   for (k in seq_along(dtKeys)) {
     key        <- curveOf[k]
     curve_data <- curves[[key]]
     dtkey      <- to_dtkey(dtKeys[k])   # Python tuple e.g. ('Pice_mar', 'med', 'ECO_1')
+    ages       <- as.integer(curve_data$age)
+    vols       <- as.numeric(curve_data$vol_m3ha)
 
-    # Create dtype and attach yield curve on first encounter only
-    if (reticulate::py_to_r(ensure_dtype(fm, dtkey))) {
-      ages     <- as.integer(curve_data$age)
-      vols     <- as.numeric(curve_data$vol_m3ha)
+    # Create dtype and attach yield curve on first encounter (by default, only then)
+    created <- reticulate::py_to_r(ensure_dtype(fm, dtkey))
+    replace <- !created && resolveMissing && !identical(attached[[dtKeys[k]]], list(ages, vols))
+    if (created || replace) {
       pts      <- zip_lists(reticulate::r_to_py(ages), reticulate::r_to_py(vols))
       ws3_curve <- core$Curve(key,
         points        = pts,
         type          = "a",
         period_length = fm$period_length,
         xmax          = fm$max_age)
-      fm$dt(dtkey)$add_ycomp("a", "vol", ws3_curve)
+      if (created) fm$dt(dtkey)$add_ycomp("a", "vol", ws3_curve) else
+        fm$dt(dtkey)$add_ycomp("a", "vol", ws3_curve, first_match = FALSE)   # replaces the curve
     }
+    if (resolveMissing) attached[[dtKeys[k]]] <- list(ages, vols)
   }
+  if (resolveMissing) sim$.ws3AttachedCurves <- attached
 
-  loadWs3Inventory(fm, inv)
+  loadWs3Inventory(fm, inv, keys = if (resolveMissing) dtKeys else NULL)
 
   # Register 'vol' in fm$ynames so compile_product() can substitute it.
   # add_ycomp() on a dtype does NOT update fm$ynames; compile_product() checks
@@ -703,7 +719,8 @@ with open('%s', 'w') as _f:
     period_length = as.integer(P(sim)$ws3PeriodLength),
     base_year     = as.integer(time(sim)),
     out_dir       = outDir,
-    extraThemes   = extraThemes
+    extraThemes   = extraThemes,
+    curveKeys     = useCurveID
   )
 
   ws3AllocateSpatial(fm, invRast$hdt_table, invRast$path, outDir,
