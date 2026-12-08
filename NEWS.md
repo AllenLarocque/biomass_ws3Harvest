@@ -1,5 +1,124 @@
 # biomass_ws3Harvest (development version)
 
+## Fixes on the `"yieldCurves"` path (0.3.2)
+
+* A multi-year `speciesEcoregion` (one row per species, ecoregion and year) no longer stops the plan on
+  `curveSource = "yieldCurves"`. The stand order there comes from `planGroupOrder()`, which merged every
+  `speciesEcoregion` row with the cohorts; with several years per key the merge multiplied the rows and
+  data.table stopped. Only the unique (`speciesCode`, `ecoregionGroup`) keys go into that merge now, so a
+  single-year table gives the same order as before and a multi-year one plans. The rule for choosing a
+  year when LandR site quality is computed is unchanged (a separate item).
+* With `missingCurveAction = "fallback"` and no `curveFallbacks`, on `curveSource = "yieldCurves"`, the
+  LandR fallback rule (`curveFallbacksLandR()`) is used only when every stand's curveID is a LandR key
+  (`speciesCode|site_quality|ecoregion`, site quality `low`/`med`/`high`). Otherwise
+  (`defaultCurveFallbacks()`) there are no candidates, every missing curve takes the generic curve
+  (reason `generic`), and a message says so: the LandR rule read another provider's IDs (e.g.
+  `40|BWBS_AT+SW|M`) as LandR parts and reported wrong candidates that looked valid.
+
+| Setting | Before | Now |
+|---|---|---|
+| defaults (`"ws3YieldCurves"`, `"skip"`) | as 0.3.1 | unchanged |
+| `"yieldCurves"`, single-year `speciesEcoregion` | as 0.3.1 | unchanged (same stand order) |
+| `"yieldCurves"`, multi-year `speciesEcoregion` | stops (join error) | plans |
+| `"fallback"`, LandR curveIDs, no `curveFallbacks` | LandR rule | unchanged |
+| `"fallback"`, other curveIDs, no `curveFallbacks` | LandR rule on misread IDs | generic curve, with a message |
+| `"fallback"` with `curveFallbacks` supplied | that function | unchanged |
+
+## A stand with several curveIDs is split by curveID (0.3.1)
+
+* On `curveSource = "yieldCurves"`, a stand whose pixels carry more than one `curveID` no longer stops
+  the plan ("have more than one curveID"): it is split into one stand per (`standID`, `curveID`)
+  (`splitStandsByCurve()`, `R/standsFromInventory.R`), as `zoneStands()` splits stands by zone. The part
+  holding the stand's first pixel keeps its block ID; the other parts get new block IDs after the
+  largest, in order of standID, then first pixel. Each part keeps its `standID` (stand lookup, missing-curve
+  report), and a message gives the number of stands split. Cause: with harvestIntegration the inventory's
+  standID is the LandR pixel group, and FEMIC classifies per pixel (BEC zone, site index), so one pixel
+  group can carry several curves (first TSA 40 run with FEMIC curves).
+* When the new block IDs would come within 100,000 of the integer range (very large standIDs; the room
+  is for the cut-not-regenerated stands' IDs), all planned blocks are renumbered 1..n instead, in order of
+  standID, then first pixel. Split parts' block IDs are not stable between plans.
+* A stand with more than one age still stops (stands are not split by age).
+* Stands with one `curveID` keep their block IDs, so LandR-keyed plans and the defaults are unchanged.
+
+| Setting | Before | Now |
+|---|---|---|
+| defaults; `"yieldCurves"` with one curveID per stand | as 0.3.0 | unchanged |
+| `"yieldCurves"`, stand with several curveIDs | stops | one stand per curveID |
+
+## `curveSource = "yieldCurves"` for any curve provider (0.3.0)
+
+Defaults (`curveSource = "ws3YieldCurves"`, `missingCurveAction = "skip"`) are unchanged: same code path,
+same plans, no report file. One exception, a fix: a plan without `ws3YieldCurves` now stops, naming it,
+instead of planning on the curves the ws3 model holds from an earlier plan.
+
+* On the `"yieldCurves"` path the stands come from the inventory alone (`curveStandsFromInventory()`,
+  `R/standsFromInventory.R`): `standID`, `pixelIndex`, `age`, `curveID`, with `pixelGroupMap` for the cells.
+  No site quality, no leading-species cohort lookup, no ecoregion or site-quality consistency
+  checks; a stand with more than one age or `curveID` still stops. Planned pixels are those with `age`
+  and `curveID` (`leadingSpecies` may be NA). `ws3YieldCurves` is not read on this path (a setup without
+  `biomass_yieldTablesWS3` works). Only the stands' order comes from the cohorts: `planGroupOrder()` takes
+  the pixel-group order of the default path's own binning call (`binPlanCohorts()`, now shared by both
+  paths), run on the key columns of `cohortData` and `speciesEcoregion` only (so other cohort columns,
+  e.g. `maxANPP`, cannot collide, and maxANPP values do not matter), when both are present, so zone block IDs, and hence LandR-keyed
+  plans, are unchanged; without them, stands are ordered by pixel group.
+* ws3 keys from any curve ID (`ws3CurveKeys()`, `ws3KeyMap()`, `R/yieldCurveSource.R`): three non-empty
+  `|`-separated parts stay the key's three themes (LandR keys, FEMIC's `40|BWBS_AT+SW|M`); any other ID
+  becomes `(ID, "_", "_")`. The plan stops, naming the IDs, on what ws3 cannot hold (empty, `|` outside
+  the three-part form, white space, a part `?`, the reserved first theme `cutNotRegenerated`, two IDs on
+  one key) in the stands' curve IDs; curves in `yieldCurves` that no stand uses with such IDs, or whose
+  key is a stand's curve ID's (present or missing), are left out with a warning. `buildInventoryRaster(curveKeys = TRUE)` stops on two development types with one
+  `hash_dt()` value. `checkCurveThemes()` (three parts required) is removed.
+* New input `curveFallbacks` (function, optional): the candidates `integrationSchemas::resolveCurves()`
+  uses with `missingCurveAction = "fallback"`; absent, `integrationSchemas::curveFallbacksLandR` as before.
+  `resolveStandCurves()` gains `fallbacks`.
+* `missingCurveAction = "stop"` now writes `missingCurves_year<YYYY>.csv` (reason `"stopped"`) before
+  it stops, on either curve source; the error message is unchanged.
+* `standsFromInventory()` loses its `curveID` argument (the `"yieldCurves"` path uses
+  `curveStandsFromInventory()`).
+* integrationSchemas pinned at 0.5.0 (`10e542c`), which validates `fallbacks`.
+
+### Behaviour changes
+
+| Setting | Before | Now |
+|---|---|---|
+| defaults | as 0.2.0 | unchanged (but see the last row) |
+| `"yieldCurves"`, curve ID not three parts (e.g. `RSYC_123`) | stops | plans, key `RSYC_123\|_\|_` |
+| `"yieldCurves"`, one stand over pixel groups of different ecoregion or site quality | stops | plans |
+| `"yieldCurves"`, leading species with no cohort in its pixel group | stops | plans |
+| `"yieldCurves"`, stand with more than one leading species | stops | plans (the key is `curveID`) |
+| `"yieldCurves"`: `speciesEcoregion` | required (site-quality binning) | optional (stand order only) |
+| `"yieldCurves"`, pixel with age and curveID but NA leadingSpecies | left out of the plan | planned |
+| `"yieldCurves"`, unusable curve ID in `yieldCurves` that no stand uses | stopped if not three parts | left out with a warning |
+| defaults, `ws3YieldCurves` absent at a later plan | planned on the curves held from earlier plans | stops, naming it |
+| `"yieldCurves"`, curve ID with white space or a part `?` | ran | stops, naming it |
+| `"fallback"` | `curveFallbacksLandR` | `curveFallbacks` if supplied, else `curveFallbacksLandR` |
+| `"stop"` with a missing key | stops, no report | writes the report, then stops (same message) |
+
+## Yield curves from the shared stand inventory and `yieldCurves` (0.2.0)
+
+* New parameter `curveSource` (`"ws3YieldCurves"`, the default: no change). With `"yieldCurves"` (needs
+  `useStandInventory = TRUE`, checked at init), each stand's development type key is
+  `standInventory$curveID` and its yield curve comes from the shared `yieldCurves` table
+  (`yieldCurvesToWs3()`, `R/yieldCurveSource.R`), with development types created in first-appearance
+  order of `curveID`. A stand whose pixels carry more than one `curveID` stops the plan, naming it.
+  With an inventory classified by `integrationSchemas::classifyStandsLandR()` and a table in the
+  order of `ws3YieldCurves`, the plan is identical to the default's.
+* New parameter `missingCurveAction` (`"skip"`, the default: the stand's area is left out with a
+  warning, as before; `"fallback"`: `integrationSchemas::resolveCurves()` names a curve, added under the
+  missing key; `"stop"`). Unless both parameters are at their defaults, a plan with missing keys writes
+  `missingCurves_year<YYYY>.csv` to the output path.
+* Unless both parameters are at their defaults, each plan re-attaches a development type's curve
+  where this plan's curve differs from the one it holds (e.g. a fallback whose real curve has
+  arrived), and leaves out stands whose key has no curve this plan even when an earlier plan created
+  their development type, so the model uses what the plan's report says. At the defaults a
+  development type keeps the curve it got when created, as before.
+* `standsFromInventory()`, `inventoryPixels()` gain `curveID = FALSE`; `buildWs3Inventory()` and
+  `buildInventoryRaster()` gain `curveKeys = FALSE` (key development types by the stand table's
+  `curveID`); at the defaults a `curveID` column in `cohortData` is ignored.
+* New dependency: `integrationSchemas` (>= 0.4.1). `R/siteQuality.R` is now checked against
+  `integrationSchemas::binSiteQuality()` (`test-noSiblingSource.R`); the copies of `binSiteQuality()`
+  and `devTypeTupleKey()` stay while `"ws3YieldCurves"` is the default.
+
 ## Seeding ws3's Python random number generators
 
 * New parameter `pythonSeed` (`NA`, a no-op). ws3's spatial allocation

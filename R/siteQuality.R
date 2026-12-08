@@ -1,10 +1,20 @@
 # binSiteQuality(): bin cohort maxANPP ratio into low/med/high site quality classes
 #
-# The same function as biomass_yieldTablesWS3's R/siteQuality.R (biomass_yieldTablesWS3@5b58b70),
-# kept here so this module does not depend on that module's folder. Both modules must bin site
-# quality the same way, because the site quality class is part of the dev type key that
-# biomass_yieldTablesWS3 names its yield curves with; tests/testthat/test-noSiblingSource.R checks
-# that the two copies are identical whenever that module's folder is present next to this one.
+# The same function as integrationSchemas::binSiteQuality() (the shared LandR classification rule,
+# integrationSchemas 0.4.1), kept here while curveSource "ws3YieldCurves" is the default. Site
+# quality is part of the dev type key the curve providers name their yield curves with, so every
+# consumer must bin it the same way; tests/testthat/test-noSiblingSource.R checks that this copy's
+# formals and body are identical to the package's.
+
+# binPlanCohorts(): the cohorts as the plan bins them (curveSource "ws3YieldCurves"): site quality
+# from each cohort's maxANPP over its species' largest maxANPP across ecoregions, in bins 0.33 and
+# 0.67. The pixel groups' order in the result is also the stands' order on the "yieldCurves" path
+# (planGroupOrder()), so both paths call this one function.
+binPlanCohorts <- function(cohortData, speciesEcoregion) {
+  speciesMaxANPP <- speciesEcoregion[, list(globalMaxANPP = max(maxANPP, na.rm = TRUE)),
+                                     by = speciesCode]
+  binSiteQuality(cohortData, speciesEcoregion, speciesMaxANPP, bins = c(0.33, 0.67))
+}
 
 binSiteQuality <- function(cohortData, speciesEcoregion, speciesMaxANPP,
                            bins = c(0.33, 0.67)) {

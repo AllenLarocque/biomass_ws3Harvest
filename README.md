@@ -24,19 +24,21 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `pixelGroupMap` | `SpatRaster` | `Biomass_core` |
 | `biomassMap` | `SpatRaster` | `Biomass_core` |
 | `species` | `data.table` | `Biomass_borealDataPrep` |
-| `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep` |
-| `ws3YieldCurves` | named list | `biomass_yieldTablesWS3` |
+| `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep`; with `curveSource = "yieldCurves"` optional, read with `cohortData` only for the stands' order |
+| `ws3YieldCurves` | named list | `biomass_yieldTablesWS3`; read when `curveSource = "ws3YieldCurves"` (the default), at every plan (the plan stops without it); not needed with `"yieldCurves"` |
+| `yieldCurves` | `data.table` | Optional; used only when `curveSource = "yieldCurves"`: the shared yield curves (`integrationSchemas` schema), one row per `curveID` and `age` |
+| `curveFallbacks` | `function` | Optional; used only when `missingCurveAction = "fallback"`: `function(curveID, available)` giving a missing curve's candidates in order (with an optional `"reason"` attribute), as `integrationSchemas::resolveCurves()` takes it. Absent (`NULL`): `integrationSchemas::curveFallbacksLandR` for LandR keys; on `curveSource = "yieldCurves"` with curveIDs that are not LandR keys, no candidates (the generic curve), with a message |
 | `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
 | `standInventory` | `data.table` | Optional; used only when `useStandInventory = TRUE` |
 | `thlb` | `SpatRaster` | Optional; used only when `useThlb = TRUE`. 1 = in the timber harvesting land base |
 | `harvestConstraints` | `list` | Optional; used only when `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
 | `appliedDisturbances` | `data.table` | Optional; used only when `writeDisturbanceTable = TRUE`: the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
 
-The four optional inputs are read at event time only. The init builds nothing: it checks that Python
+The optional inputs (`yieldCurves`, `curveFallbacks`, `standInventory`, `thlb`, `harvestConstraints`, `appliedDisturbances`) are read at event time only. The init builds nothing: it checks that Python
 ws3 is available (stopping if not), checks the parameters and schedules the `ws3Plan` and `harvest`
 events, reads no other module's objects and puts no Python object in the simList. The ws3 model is built at the first `ws3Plan`.
 
-No LandR module creates these four, so SpaDES may run this module's init early: with
+No LandR module creates these, so SpaDES may run this module's init early: with
 `spades.allowInitDuringSimInit = TRUE` (SpaDES.core's default is `FALSE`) it runs during `simInit()`, and
 the load order may place it before the LandR modules. That is harmless, since the init depends on nothing
 the other modules make, and no Python object sits in the simList while their inits run (or are cached).
@@ -68,6 +70,8 @@ the other modules make, and no Python object sits in the simList while their ini
 | `planPriority` | `2` | Event priority of `ws3Plan` |
 | `harvestPriority` | `2.5` | Event priority of `harvest` |
 | `pythonSeed` | `NA` | Seed of the Python random number generators ws3's spatial allocation draws from (numpy's global RandomState, Python's `random`), set from (pythonSeed, year) before each plan's allocation; NA seeds nothing |
+| `curveSource` | `"ws3YieldCurves"` | Where development type keys and yield curves come from: `"ws3YieldCurves"` (keys from the cohorts, curves from `ws3YieldCurves`) or `"yieldCurves"` (keys from `standInventory$curveID` of any curve provider, curves from `yieldCurves`, stands from the inventory alone; needs `useStandInventory = TRUE`). See below |
+| `missingCurveAction` | `"skip"` | A stand whose key has no curve: `"skip"` (left out, with a warning), `"fallback"` (another curve, from `curveFallbacks`, under its own key) or `"stop"` (after writing the report). See below |
 
 When other ws3 modules in the simulation read the period length too (e.g. `ws3Verify`, which reads `.globals$ws3PeriodLength`), set `ws3PeriodLength` through `.globals` so they all use the same value.
 
@@ -130,6 +134,67 @@ cells, the fire module must record its burns as applied rows of the disturbance 
   applies `disturbanceTable`.
 - **Fire through the disturbance table.** For the planned-row skips to see a fire, the fire must be
   recorded as applied rows (`appliedDisturbances`); see above.
+
+### Yield curve source (`curveSource`, `missingCurveAction`)
+
+At the defaults nothing changes: each stand's development type key is
+`speciesCode|site_quality|ecoregion` of its cohort, the curves are the named list `ws3YieldCurves`, and a
+stand whose key has no curve is left out of the plan with a warning.
+
+- `curveSource = "yieldCurves"` (needs `useStandInventory = TRUE`; the init stops otherwise): each stand's
+  key is `standInventory$curveID`, from any curve provider (the LandR classifier, FEMIC, ...), and the curves
+  come from the shared `yieldCurves` table (`volume` by `curveID` and `age`, `yieldCurvesToWs3()`).
+  `ws3YieldCurves` is not read, so the curve module that makes `ws3YieldCurves` can
+  be left out. The ws3 development types are created in the order of first appearance of `curveID` in the
+  table, so a table written in the order of a `ws3YieldCurves` list, with an inventory classified by
+  `integrationSchemas::classifyStandsLandR()`, gives the identical plan.
+  - **Stands from the inventory alone** (`curveStandsFromInventory()`): `standID`, `pixelIndex`, `age` and
+    `curveID`, with `pixelGroupMap` for the cells. The planned pixels are those with `age` and `curveID`
+    (`leadingSpecies` may be NA; a pixel with age and leading species but no `curveID` stops). No site
+    quality is used and no cohort is looked up, so a stand may span pixel groups of different ecoregions or
+    site qualities, and its leading species need not have a cohort. Every pixel of a stand must have one
+    age (the plan stops, naming the stands). A stand whose pixels carry more than one `curveID` (a provider
+    that classifies pixels, such as FEMIC by BEC zone and site index, within a LandR pixel group) is split
+    into one stand per `curveID` (`splitStandsByCurve()`): the part with the stand's first pixel keeps its
+    block ID, the others get new ones after the largest, and each part keeps its `standID` for the
+    missing-curve report; with zones the parts are then split by zone as any stand. With very large standIDs
+    (new IDs near the integer range) all planned blocks are renumbered 1..n instead. A split part's block
+    ID is not stable between plans (it depends on that plan's splits), so band 3 of `inventory_<year>.tif`
+    is not comparable between years. Only the stands' order is read from
+    `cohortData` and `speciesEcoregion` when both are present (`planGroupOrder()`: the pixel-group order of
+    the default path's own binning call, run on their key columns only, which sets the zone stands' block IDs the spatial allocation
+    shuffles), so LandR-keyed plans are unchanged; without them, stands are ordered by pixel group.
+  - **ws3 keys** (`ws3CurveKeys()`): a `curveID` of three non-empty `|`-separated parts is the key's three
+    development-type themes, as today (`Pice_mar|high|E1`, FEMIC's `40|BWBS_AT+SW|M`); any other `curveID`
+    is the first theme with `_` for the other two (`RSYC_123` becomes `RSYC_123|_|_`). The zone theme is
+    added after these as before. The plan stops, naming them, on stands' curve IDs ws3 cannot hold: empty or NA,
+    `|` in an ID that is not three parts, white space, a part `?` (ws3's mask wildcard), a first theme
+    `cutNotRegenerated` (reserved), two IDs on one key (`X` and `X|_|_`), or two development types on one
+    `ws3.common.hash_dt()` value. A curve of `yieldCurves` that no stand uses and whose ID ws3 cannot hold
+    (or whose key another ID has, including a stand's curve ID whose curve is missing) is left out with a
+    warning, and never stops the plan. Characters such as `+`, `.`, `-` and `~` are
+    fine.
+- `missingCurveAction = "fallback"`: `integrationSchemas::resolveCurves()` picks a curve for each missing
+  key from the candidates of the `curveFallbacks` input (absent: `curveFallbacksLandR()`: another site
+  quality, another ecoregion, the same species), else the curve with the most requested area, and the plan
+  adds that curve under the missing key, so the stands keep their own development type and no area is lost.
+  A curve provider whose IDs are not LandR keys supplies its own `curveFallbacks`. Without one, on
+  `curveSource = "yieldCurves"`, the LandR rule is used only when every stand's curveID is a LandR key
+  (`speciesCode|site_quality|ecoregion`, site quality `low`, `med` or `high`); otherwise a message says so
+  and every missing curve takes the generic curve (reason `generic`). `"stop"` writes the
+  report (below), then stops, naming the missing keys and their areas.
+- Unless both parameters are at their defaults, a plan with a missing key writes
+  `missingCurves_year<YYYY>.csv` to the output path: `curveID` (as the provider names it), `usedCurveID`
+  (empty when skipped or stopped), `reason` (`site quality`, `ecoregion`, `species` or the reason a supplied
+  `curveFallbacks` gives, `generic`, `skipped` or `stopped`), `area` (ha), `nStands` and `exampleStandIDs`
+  (up to 10).
+- The cut-not-regenerated development type of `useHarvestConstraints` is added as before, and is never a
+  fallback.
+- On these non-default settings the curves are refreshed at every plan: a development type whose curve
+  differs from this plan's (a fallback whose real curve has arrived, say) gets this plan's curve, and a key
+  with no curve this plan is left out even if an earlier plan created it (when that leaves nothing to
+  plan, the plan gives no harvest, with a warning, as with no forest). At the defaults a development type
+  keeps the curve it got when first created, and no report file is created or removed.
 
 ### THLB and harvest constraints (`useThlb`, `useHarvestConstraints`)
 
@@ -209,6 +274,7 @@ biomass_ws3Harvest/
     ├── plannedRows.R        # planned rows for disturbanceTable, and which planned cells to skip
     ├── constraintInputs.R   # reads thlb and harvestConstraints; splits stands by zone combination
     ├── cutHistory.R         # this module's cut cells, kept across plans for the zone shares
+    ├── yieldCurveSource.R   # curveSource / missingCurveAction: yieldCurves table, missing curves
     ├── ws3Constraints.R     # harvest-constraint rules inside the ws3 model
     └── actionDispatch.R     # extensible action registry (clearcut; partial cut slot ready)
 ```
@@ -238,7 +304,7 @@ params = list(
 
 ## Dependencies
 
-- R: `SpaDES.core`, `data.table`, `terra`, `reticulate`
+- R: `SpaDES.core`, `data.table`, `terra`, `reticulate`, `disturbanceTable`, `integrationSchemas` (>= 0.4.1)
 - Python: `ws3` — install with `pip install ws3`
 - [`biomass_yieldTablesWS3`](https://github.com/AllenLarocque/biomass_yieldTablesWS3) — must run before this module each period (ensured by event priority)
 

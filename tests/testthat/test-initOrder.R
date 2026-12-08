@@ -135,15 +135,17 @@ test_that("the ws3 check at init imports nothing into the simList", {
   expect_identical(setdiff(grep("^\\._", after, value = TRUE, invert = TRUE), before), character(0))  # ._*: SpaDES's own
 })
 
-test_that("the declared inputs: the earlier six, disturbanceTable, and the four optional ones", {
+test_that("the declared inputs: the earlier six, disturbanceTable, and the six optional ones", {
   skip_if_not_installed("SpaDES.core")
   md <- SpaDES.core::moduleMetadata(module = "biomass_ws3Harvest", path = bwhModulePath())
   inp <- md$inputObjects
   expect_setequal(inp$objectName,
                   c("cohortData", "pixelGroupMap", "biomassMap", "species", "speciesEcoregion",
                     "ws3YieldCurves", "disturbanceTable",
-                    "standInventory", "thlb", "harvestConstraints", "appliedDisturbances"))
-  opt <- c(standInventory = "useStandInventory", thlb = "useThlb",
+                    "standInventory", "thlb", "harvestConstraints", "appliedDisturbances",
+                    "yieldCurves", "curveFallbacks"))
+  opt <- c(standInventory = "useStandInventory", thlb = "useThlb", yieldCurves = "curveSource",
+           curveFallbacks = "missingCurveAction",
            harvestConstraints = "useHarvestConstraints", appliedDisturbances = "writeDisturbanceTable")
   for (o in names(opt)) {
     d <- inp$desc[match(o, inp$objectName)]
