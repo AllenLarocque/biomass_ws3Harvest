@@ -12,7 +12,8 @@
 # loadWs3Inventory()'s warning, as before. "fallback": integrationSchemas::resolveCurves() names a
 # curve to use instead, and that curve is added under the missing key, so the stand keeps its own
 # development type; the candidates come from the `curveFallbacks` input (a function; NULL means
-# integrationSchemas::curveFallbacksLandR). "stop": the plan writes the report below, then stops,
+# integrationSchemas::curveFallbacksLandR on the default path, and on "yieldCurves" when every stand's
+# curveID is a LandR key; otherwise no candidates, so the generic curve: defaultCurveFallbacks()). "stop": the plan writes the report below, then stops,
 # naming the missing keys. Unless both parameters are at their defaults, every plan with a missing
 # key writes missingCurves_year<YYYY>.csv to the output path.
 #
@@ -20,6 +21,27 @@
 # "40|BWBS_AT+SW|M") is its own ws3 key, any other ID becomes (ID, "_", "_") (ws3CurveKeys()). The
 # stands come from the inventory alone (curveStandsFromInventory()): no site-quality binning and no
 # cohort lookup.
+
+# landrCurveIDs(): which IDs are LandR keys: three parts "speciesCode|site_quality|ecoregion" with a
+# site quality low, med or high (the keys curveFallbacksLandR() understands)
+landrCurveIDs <- function(ids) {
+  p <- strsplit(as.character(ids), "|", fixed = TRUE)
+  vapply(p, function(x) length(x) == 3L && x[2L] %in% c("low", "med", "high"), logical(1))
+}
+
+# genericOnlyFallbacks(): a fallback rule with no candidates, so resolveCurves() gives every missing
+# key the generic curve (the available curve with the most requested area; reason "generic")
+genericOnlyFallbacks <- function(curveID, available) structure(character(), reason = character())
+
+# defaultCurveFallbacks(): the fallback rule when no `curveFallbacks` is supplied. With curveKeys FALSE
+# (curveSource "ws3YieldCurves", LandR keys from the cohorts), or when every curve ID in `curveIDs` (the
+# plan's stands') is a LandR key, integrationSchemas::curveFallbacksLandR, as before; otherwise
+# genericOnlyFallbacks(): the LandR rule would read another provider's IDs as LandR parts (e.g.
+# "40|BWBS_AT+SW|M" as species 40) and report wrong candidates that look valid.
+defaultCurveFallbacks <- function(curveIDs, curveKeys = TRUE) {
+  if (!isTRUE(curveKeys) || all(landrCurveIDs(curveIDs))) integrationSchemas::curveFallbacksLandR else
+    genericOnlyFallbacks
+}
 
 curveSources        <- c("ws3YieldCurves", "yieldCurves")
 missingCurveActions <- c("skip", "fallback", "stop")

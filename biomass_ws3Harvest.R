@@ -5,7 +5,7 @@ defineModule(sim, list(
   keywords    = c("LandR", "WS3", "harvest", "wood supply"),
   authors     = person("Allen", "Larocque"),
   childModules = character(0),
-  version     = list(biomass_ws3Harvest = "0.3.1"),
+  version     = list(biomass_ws3Harvest = "0.3.2"),
   timeframe   = as.POSIXlt(c(NA, NA)),
   timeunit    = "year",
   citation    = list(),
@@ -125,7 +125,9 @@ defineModule(sim, list(
                           "\"fallback\": integrationSchemas::resolveCurves() picks a curve from the",
                           "candidates of the `curveFallbacks` input (NULL, the default:",
                           "curveFallbacksLandR(): same species and ecoregion with another site quality,",
-                          "then same species and site quality in another ecoregion, then same species),",
+                          "then same species and site quality in another ecoregion, then same species;",
+                          "on curveSource \"yieldCurves\" only when every stand's curveID is a LandR key,",
+                          "otherwise no candidates, with a message),",
                           "else the curve with the most requested area, and that curve is added under",
                           "the missing key, so the stand keeps its own development type; no area is",
                           "lost (a message says how much area took a fallback). \"stop\": the plan",
@@ -229,7 +231,9 @@ defineModule(sim, list(
                        "integrationSchemas::resolveCurves() takes it; the first available candidate is",
                        "used, else the curve with the most requested area. NULL (absent):",
                        "integrationSchemas::curveFallbacksLandR, for LandR keys",
-                       "(speciesCode|site_quality|ecoregion). Use a package's function or one defined",
+                       "(speciesCode|site_quality|ecoregion, site quality low/med/high); on curveSource",
+                       "\"yieldCurves\" with any curveID that is not such a key, no candidates (every",
+                       "missing curve takes the generic curve), with a message. Use a package's function or one defined",
                        "at the top level: SpaDES warns about a function that carries a local environment"), NA),
     ## The optional inputs (yieldCurves, curveFallbacks and the four below) are read at event time only, so no module needs to create them
     ## before this module's init: the init only checks parameters and schedules events. When no module
@@ -550,13 +554,23 @@ del _fm, _ws3fm_init
   if (nCut > 0L)   # the cut cells' development type: no volume
     curves[[cutNotRegeneratedKey()]] <- cutNotRegeneratedCurve(reticulate::py_to_r(fm$max_age))
   if (resolveMissing) {
-    ## with "fallback", the candidates come from `curveFallbacks` (NULL: curveFallbacksLandR)
+    ## with "fallback", the candidates come from `curveFallbacks`; NULL: curveFallbacksLandR for LandR
+    ## keys, else none (the generic curve) (defaultCurveFallbacks(), R/yieldCurveSource.R)
     fallbacks <- integrationSchemas::curveFallbacksLandR
-    if (identical(P(sim)$missingCurveAction, "fallback") && !is.null(sim$curveFallbacks)) {
-      if (!is.function(sim$curveFallbacks))
-        stop("biomass_ws3Harvest: curveFallbacks must be a function(curveID, available) or NULL, not ",
-             class(sim$curveFallbacks)[1], call. = FALSE)
-      fallbacks <- sim$curveFallbacks
+    if (identical(P(sim)$missingCurveAction, "fallback")) {
+      if (!is.null(sim$curveFallbacks)) {
+        if (!is.function(sim$curveFallbacks))
+          stop("biomass_ws3Harvest: curveFallbacks must be a function(curveID, available) or NULL, not ",
+               class(sim$curveFallbacks)[1], call. = FALSE)
+        fallbacks <- sim$curveFallbacks
+      } else {
+        fallbacks <- defaultCurveFallbacks(stands$curveID[!stands$speciesCode %in% cutNotRegeneratedCode],
+                                           curveKeys = useCurveID)
+        if (identical(fallbacks, genericOnlyFallbacks))
+          message("biomass_ws3Harvest: year ", time(sim), ": no curveFallbacks supplied and the curve IDs ",
+                  "are not LandR keys (speciesCode|site_quality|ecoregion): a missing curve takes the ",
+                  "generic curve (the one with the most requested area), not the LandR fallback rule")
+      }
     }
     resolved <- tryCatch(resolveStandCurves(stands, pixelArea, curves, P(sim)$missingCurveAction,
                                             curveKeys = useCurveID, fallbacks = fallbacks),
