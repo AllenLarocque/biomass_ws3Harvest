@@ -1,6 +1,6 @@
 Package: biomass_ws3Harvest
 Title: LandR–WS3 Harvest Coupling Module
-Version: 0.3.1
+Version: 0.3.2
 Authors@R: person("Allen", "Larocque", role = c("aut", "cre"))
 Description: Couples LandR with the WS3 forest estate model: builds a WS3
     inventory from LandR cohort data, solves the harvest schedule, and applies

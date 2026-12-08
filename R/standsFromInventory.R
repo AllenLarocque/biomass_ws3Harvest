@@ -281,7 +281,8 @@ curveStandsFromInventory <- function(standInventory, pixelGroupMap, groupOrder =
 # columns (no other column can collide with the merges, e.g. a maxANPP column in cohortData), and
 # speciesEcoregion's key columns with a constant maxANPP (the merges sort by key, whatever the
 # values; no maxANPP arithmetic can fail or warn). The key columns keep their types, which set the
-# merges' sort. binSiteQuality()'s warning on unmatched ecoregions is muffled. NULL when cohortData
+# merges' sort. speciesEcoregion's keys are made unique first (a multi-year table has one row per key
+# and year), so a single-year table gives the same order and a multi-year one cannot multiply rows. binSiteQuality()'s warning on unmatched ecoregions is muffled. NULL when cohortData
 # or speciesEcoregion is NULL or lacks speciesCode or ecoregionGroup (pixelGroup too for cohortData):
 # the stands are then ordered by the inventory alone (pixel group, block ID).
 planGroupOrder <- function(cohortData, speciesEcoregion) {
@@ -290,7 +291,9 @@ planGroupOrder <- function(cohortData, speciesEcoregion) {
       !all(c("pixelGroup", keys) %in% names(cohortData)) || !all(keys %in% names(speciesEcoregion)))
     return(NULL)
   cd <- data.table::as.data.table(cohortData)[, c("pixelGroup", keys), with = FALSE]
-  se <- data.table::as.data.table(speciesEcoregion)[, keys, with = FALSE][, maxANPP := 1]
+  ## unique keys only: a multi-year speciesEcoregion (one row per key and year) would multiply the
+  ## cohorts in the merges (and data.table stops on such a join); one row per key gives the same order
+  se <- unique(data.table::as.data.table(speciesEcoregion)[, keys, with = FALSE])[, maxANPP := 1]
   binned <- withCallingHandlers(binPlanCohorts(cd, se),
     warning = function(w) if (grepl("^binSiteQuality:", conditionMessage(w))) invokeRestart("muffleWarning"))
   unique(binned$pixelGroup)

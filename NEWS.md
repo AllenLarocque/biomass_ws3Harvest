@@ -1,5 +1,29 @@
 # biomass_ws3Harvest (development version)
 
+## Fixes on the `"yieldCurves"` path (0.3.2)
+
+* A multi-year `speciesEcoregion` (one row per species, ecoregion and year) no longer stops the plan on
+  `curveSource = "yieldCurves"`. The stand order there comes from `planGroupOrder()`, which merged every
+  `speciesEcoregion` row with the cohorts; with several years per key the merge multiplied the rows and
+  data.table stopped. Only the unique (`speciesCode`, `ecoregionGroup`) keys go into that merge now, so a
+  single-year table gives the same order as before and a multi-year one plans. The rule for choosing a
+  year when LandR site quality is computed is unchanged (a separate item).
+* With `missingCurveAction = "fallback"` and no `curveFallbacks`, on `curveSource = "yieldCurves"`, the
+  LandR fallback rule (`curveFallbacksLandR()`) is used only when every stand's curveID is a LandR key
+  (`speciesCode|site_quality|ecoregion`, site quality `low`/`med`/`high`). Otherwise
+  (`defaultCurveFallbacks()`) there are no candidates, every missing curve takes the generic curve
+  (reason `generic`), and a message says so: the LandR rule read another provider's IDs (e.g.
+  `40|BWBS_AT+SW|M`) as LandR parts and reported wrong candidates that looked valid.
+
+| Setting | Before | Now |
+|---|---|---|
+| defaults (`"ws3YieldCurves"`, `"skip"`) | as 0.3.1 | unchanged |
+| `"yieldCurves"`, single-year `speciesEcoregion` | as 0.3.1 | unchanged (same stand order) |
+| `"yieldCurves"`, multi-year `speciesEcoregion` | stops (join error) | plans |
+| `"fallback"`, LandR curveIDs, no `curveFallbacks` | LandR rule | unchanged |
+| `"fallback"`, other curveIDs, no `curveFallbacks` | LandR rule on misread IDs | generic curve, with a message |
+| `"fallback"` with `curveFallbacks` supplied | that function | unchanged |
+
 ## A stand with several curveIDs is split by curveID (0.3.1)
 
 * On `curveSource = "yieldCurves"`, a stand whose pixels carry more than one `curveID` no longer stops

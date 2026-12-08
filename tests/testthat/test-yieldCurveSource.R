@@ -153,6 +153,38 @@ test_that("planGroupOrder() is the pixel-group order of the default path's binni
   expect_null(planGroupOrder(L$cohortData, NULL))
 })
 
+test_that("planGroupOrder() with a multi-year speciesEcoregion: no row explosion, same order (0.3.2)", {
+  L <- toyLandscape()
+  ## 20 cohorts sharing keys, 10 parameter years: the merge without unique keys stopped
+  cd <- data.table(pixelGroup = rep(1:10, 2), speciesCode = rep(c("Pice_mar", "Pice_gla"), each = 10),
+                   ecoregionGroup = "E1", age = 50L, B = 100L)
+  se1 <- L$speciesEcoregion
+  se10 <- data.table::rbindlist(lapply(2011:2020, function(y)
+    data.table::copy(se1)[, `:=`(year = y, maxANPP = maxANPP + y - 2011)]))
+  expect_identical(nrow(se10), 20L)
+  ref <- planGroupOrder(cd, se1)
+  expect_identical(planGroupOrder(cd, se10), ref)
+  expect_identical(planGroupOrder(L$cohortData, se10), planGroupOrder(L$cohortData, se1))
+  ## the stand order on the slot path is the same as with the single-year table
+  inv <- ycInventory(L$cohortData, L$pixelGroupMap, 2011)
+  expect_identical(curveStandsFromInventory(inv, L$pixelGroupMap, planGroupOrder(L$cohortData, se10)),
+                   curveStandsFromInventory(inv, L$pixelGroupMap, planGroupOrder(L$cohortData, se1)))
+})
+
+test_that("defaultCurveFallbacks(): the LandR rule for LandR keys, else no candidates (0.3.2)", {
+  expect_identical(landrCurveIDs(c("Pice_mar|high|E1", "Pice_mar|med|10_3", "40|BWBS_AT+SW|M",
+                                   "RSYC_1", "a|b", "Pice_mar|high|E1|x", "Pice_mar|_|_")),
+                   c(TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE))
+  expect_identical(defaultCurveFallbacks(c("Pice_mar|high|E1", "Pice_gla|low|E1")),
+                   integrationSchemas::curveFallbacksLandR)
+  expect_identical(defaultCurveFallbacks(c("Pice_mar|high|E1", "40|BWBS_AT|M")), genericOnlyFallbacks)
+  expect_identical(defaultCurveFallbacks("RSYC_1"), genericOnlyFallbacks)
+  ## the default path keeps the LandR rule whatever the keys
+  expect_identical(defaultCurveFallbacks("RSYC_1", curveKeys = FALSE), integrationSchemas::curveFallbacksLandR)
+  expect_identical(genericOnlyFallbacks("40|BWBS_AT|M", c("40|BWBS_AT|H")),
+                   structure(character(), reason = character()))
+})
+
 test_that("inventoryPixels(curveID = TRUE) plans pixels with age and curveID, leadingSpecies or not", {
   L <- toyLandscape()
   inv <- ycInventory(L$cohortData, L$pixelGroupMap, 2011)
@@ -700,6 +732,45 @@ test_that("a supplied curveFallbacks is the one used, and must be a function", {
                      objects = list(yieldCurves = ycTable(renamedCurves()), curveFallbacks = "nearest"),
                      end = 2011),
                "curveFallbacks must be a function")
+})
+
+test_that("fallback without curveFallbacks: FEMIC-like IDs take the generic curve, with a message (0.3.2)", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  ## FEMIC-like three-part IDs; the LandR rule would read "40" as the species, "BWBS_SW" as the site
+  ## quality and "M" as the ecoregion, and pick 40|BWBS_SW|H as "ecoregion"
+  map <- c("Pice_mar|high|E1" = "40|BWBS_SB|M", "Pice_gla|high|E1" = "40|BWBS_SW|M")
+  curves <- list("40|BWBS_SB|M" = L$ws3YieldCurves[["Pice_mar|high|E1"]],
+                 "40|BWBS_SW|H" = L$ws3YieldCurves[["Pice_gla|high|E1"]])
+  run <- mappedRun(map, list(missingCurveAction = "fallback"), objects = list(yieldCurves = ycTable(curves)),
+                   end = 2011, allowWarnings = "no stand uses left out")
+  expect_true(any(grepl("curve IDs are not LandR keys.*generic curve", run$messages)))
+  rep <- data.table::fread(missingCurvesFile(run$outputPath, 2011))
+  expect_identical(rep$curveID, "40|BWBS_SW|M")
+  expect_identical(rep$usedCurveID, "40|BWBS_SB|M")   # the curve with the most requested area
+  expect_identical(rep$reason, "generic")
+  ## LandR keys keep the LandR rule, without the message
+  lr <- ycRun(list(curveSource = "yieldCurves", missingCurveAction = "fallback"),
+              objects = list(yieldCurves = ycTable(renamedCurves())), end = 2011)
+  expect_false(any(grepl("not LandR keys", lr$messages)))
+  rep2 <- data.table::fread(missingCurvesFile(lr$outputPath, 2011))
+  expect_identical(rep2$usedCurveID, "Pice_gla|med|E1")
+  expect_identical(rep2$reason, "site quality")
+})
+
+test_that("the slot path plans with a multi-year speciesEcoregion (0.3.2)", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  L <- toyLandscape()
+  se10 <- data.table::rbindlist(lapply(2011:2020, function(y)
+    data.table::copy(L$speciesEcoregion)[, year := y]))
+  ref <- ycRun(list(curveSource = "yieldCurves"), objects = list(yieldCurves = ycTable(L$ws3YieldCurves)),
+               end = 2011)
+  run <- ycRun(list(curveSource = "yieldCurves"),
+               objects = list(yieldCurves = ycTable(L$ws3YieldCurves), speciesEcoregion = se10), end = 2011)
+  expect_identical(run$cuts, ref$cuts)
+  expect_identical(toyRunState(run)$ws3HarvestSchedule, toyRunState(ref)$ws3HarvestSchedule)
 })
 
 test_that("missingCurveAction = \"stop\" writes the missing-curve report, then stops", {

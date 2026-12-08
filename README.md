@@ -27,7 +27,7 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep`; with `curveSource = "yieldCurves"` optional, read with `cohortData` only for the stands' order |
 | `ws3YieldCurves` | named list | `biomass_yieldTablesWS3`; read when `curveSource = "ws3YieldCurves"` (the default), at every plan (the plan stops without it); not needed with `"yieldCurves"` |
 | `yieldCurves` | `data.table` | Optional; used only when `curveSource = "yieldCurves"`: the shared yield curves (`integrationSchemas` schema), one row per `curveID` and `age` |
-| `curveFallbacks` | `function` | Optional; used only when `missingCurveAction = "fallback"`: `function(curveID, available)` giving a missing curve's candidates in order (with an optional `"reason"` attribute), as `integrationSchemas::resolveCurves()` takes it. Absent (`NULL`): `integrationSchemas::curveFallbacksLandR` |
+| `curveFallbacks` | `function` | Optional; used only when `missingCurveAction = "fallback"`: `function(curveID, available)` giving a missing curve's candidates in order (with an optional `"reason"` attribute), as `integrationSchemas::resolveCurves()` takes it. Absent (`NULL`): `integrationSchemas::curveFallbacksLandR` for LandR keys; on `curveSource = "yieldCurves"` with curveIDs that are not LandR keys, no candidates (the generic curve), with a message |
 | `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
 | `standInventory` | `data.table` | Optional; used only when `useStandInventory = TRUE` |
 | `thlb` | `SpatRaster` | Optional; used only when `useThlb = TRUE`. 1 = in the timber harvesting land base |
@@ -178,7 +178,10 @@ stand whose key has no curve is left out of the plan with a warning.
   key from the candidates of the `curveFallbacks` input (absent: `curveFallbacksLandR()`: another site
   quality, another ecoregion, the same species), else the curve with the most requested area, and the plan
   adds that curve under the missing key, so the stands keep their own development type and no area is lost.
-  A curve provider whose IDs are not LandR keys supplies its own `curveFallbacks`. `"stop"` writes the
+  A curve provider whose IDs are not LandR keys supplies its own `curveFallbacks`. Without one, on
+  `curveSource = "yieldCurves"`, the LandR rule is used only when every stand's curveID is a LandR key
+  (`speciesCode|site_quality|ecoregion`, site quality `low`, `med` or `high`); otherwise a message says so
+  and every missing curve takes the generic curve (reason `generic`). `"stop"` writes the
   report (below), then stops, naming the missing keys and their areas.
 - Unless both parameters are at their defaults, a plan with a missing key writes
   `missingCurves_year<YYYY>.csv` to the output path: `curveID` (as the provider names it), `usedCurveID`
