@@ -1,5 +1,23 @@
 # biomass_ws3Harvest (development version)
 
+## Regenerated-stand curves: `regenCurveMap` (0.4.0)
+
+* New optional input `regenCurveMap` (`data.table(curveID, regenCurveID)`), read only with
+  `curveSource = "yieldCurves"`: a stand of a mapped curve that the plan clear-cuts regenerates on the
+  `regenCurveID`'s curve at age 0, in its own zone combination, instead of on its own curve. Both IDs must
+  be in `yieldCurves` (the plan stops, naming them, otherwise, or on more than one row per `curveID`); a
+  target curve no stand uses yet is kept and gets its development types, with its curve, in every zone
+  combination before the actions are compiled (`regenTargets()`, `ws3SetRegenTransitions()`,
+  `R/regenTransitions.R`). The transitions are set on the ws3 development types at every plan with a map,
+  and set back when a later plan has none.
+
+| Setting | Before | Now |
+|---|---|---|
+| defaults (`"ws3YieldCurves"`), with or without `regenCurveMap` | as 0.3.2 | unchanged (map not read) |
+| `"yieldCurves"`, no `regenCurveMap` (or no rows) | as 0.3.2 | unchanged |
+| `"yieldCurves"`, `regenCurveMap` | (input did not exist) | cut stands of mapped curves regenerate on their `regenCurveID` |
+| `"yieldCurves"`, `regenCurveMap` naming an ID not in `yieldCurves` | (input did not exist) | stops, naming it |
+
 ## Fixes on the `"yieldCurves"` path (0.3.2)
 
 * A multi-year `speciesEcoregion` (one row per species, ecoregion and year) no longer stops the plan on

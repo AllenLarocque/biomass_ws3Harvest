@@ -5,7 +5,7 @@ defineModule(sim, list(
   keywords    = c("LandR", "WS3", "harvest", "wood supply"),
   authors     = person("Allen", "Larocque"),
   childModules = character(0),
-  version     = list(biomass_ws3Harvest = "0.3.2"),
+  version     = list(biomass_ws3Harvest = "0.4.0"),
   timeframe   = as.POSIXlt(c(NA, NA)),
   timeunit    = "year",
   citation    = list(),
@@ -223,6 +223,15 @@ defineModule(sim, list(
                  paste("Optional; used only when `curveSource` is \"yieldCurves\". The shared yield",
                        "curves (integrationSchemas::yieldCurvesColumns(), validated): one row per",
                        "curveID and age; the plan reads curveID, age and volume (m3/ha)"), NA),
+    expectsInput("regenCurveMap",    "data.table",
+                 paste("Optional; used only when `curveSource` is \"yieldCurves\". The curve a",
+                       "clear-cut stand regenerates on: data.table(curveID, regenCurveID), one row per",
+                       "curve whose stands regenerate on another curve, both IDs in `yieldCurves` (the",
+                       "plan stops, naming them, otherwise, or on more than one row per curveID). A",
+                       "stand of a mapped curve cut by the plan enters the development type of its",
+                       "regenCurveID at age 0, in its own zone combination; the regenCurveID's curve is",
+                       "kept in the plan even when no stand uses it yet. NULL (absent, the default) or",
+                       "unmapped curves: a cut stand returns to its own curve at age 0, as before"), NA),
     expectsInput("curveFallbacks",   "function",
                  paste("Optional; used only when `missingCurveAction` is \"fallback\". A",
                        "function(curveID, available) giving, for one missing curveID, the candidate",
@@ -235,7 +244,7 @@ defineModule(sim, list(
                        "\"yieldCurves\" with any curveID that is not such a key, no candidates (every",
                        "missing curve takes the generic curve), with a message. Use a package's function or one defined",
                        "at the top level: SpaDES warns about a function that carries a local environment"), NA),
-    ## The optional inputs (yieldCurves, curveFallbacks and the four below) are read at event time only, so no module needs to create them
+    ## The optional inputs (yieldCurves, regenCurveMap, curveFallbacks and the four below) are read at event time only, so no module needs to create them
     ## before this module's init: the init only checks parameters and schedules events. When no module
     ## creates them, SpaDES may run this init early (with spades.allowInitDuringSimInit); that is harmless.
     expectsInput("standInventory",   "data.table",
@@ -541,9 +550,18 @@ del _fm, _ws3fm_init
     if (is.null(sim$yieldCurves))
       stop("curveSource is \"yieldCurves\" but yieldCurves is not supplied")
     curves <- yieldCurvesToWs3(sim$yieldCurves)
+    ## with regenCurveMap, both IDs of each row count as used in usableCurves(): a valid unused curve
+    ## is kept anyway, but a key clash with them stops (ws3KeyMap()) instead of dropping the map's
+    ## curve. regenTargets() stops on a map that does not fit (R/regenTransitions.R)
+    regenMap <- sim$regenCurveMap
+    regenKeep <- tryCatch(regenTargets(regenMap, curves),
+                          error = function(e) stop("biomass_ws3Harvest: year ", time(sim), ": ",
+                                                   conditionMessage(e), call. = FALSE))
+    if (length(regenKeep)) regenKeep <- unique(c(as.character(regenMap$curveID), regenKeep))
     ## curves no stand uses whose IDs ws3 cannot hold are dropped, with a warning (the stands' own
     ## IDs were checked above)
-    curves <- usableCurves(curves, stands$curveID[!stands$speciesCode %in% cutNotRegeneratedCode])
+    curves <- usableCurves(curves, c(stands$curveID[!stands$speciesCode %in% cutNotRegeneratedCode],
+                                     regenKeep))
   } else {
     ## the ws3 model lives across plans: without this plan's curves it would plan on old ones
     if (is.null(sim$ws3YieldCurves))
@@ -680,6 +698,18 @@ def _ws3_ensure_dtype(fm, dtkey):
             " — no harvest this period")
     sim$ws3HarvestSchedule <- NULL
     return(sim)
+  }
+
+  ## regenCurveMap (curveSource "yieldCurves"): the clearcut of a mapped curve's development types
+  ## goes to its regenCurveID's, in the same zone combination; every target type was created above
+  ## with its curve. Set at every plan with a map, and once more to reset them after the map is gone
+  ## (R/regenTransitions.R). With no map ever, nothing here runs.
+  if (useCurveID && (length(regenKeep) || isTRUE(sim$.ws3RegenSet))) {
+    tryCatch(ws3SetRegenTransitions(fm, if (length(regenKeep)) regenMap else NULL, keyOf,
+                                    zoneCombos = if (useZones) unique(stands$zoneCombo) else NULL),
+             error = function(e) stop("biomass_ws3Harvest: year ", time(sim), ": ",
+                                      conditionMessage(e), call. = FALSE))
+    sim$.ws3RegenSet <- length(regenKeep) > 0L
   }
 
   # Register 'vol' in fm$ynames so compile_product() can substitute it.

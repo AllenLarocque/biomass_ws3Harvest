@@ -27,6 +27,7 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `speciesEcoregion` | `data.table` | `Biomass_borealDataPrep`; with `curveSource = "yieldCurves"` optional, read with `cohortData` only for the stands' order |
 | `ws3YieldCurves` | named list | `biomass_yieldTablesWS3`; read when `curveSource = "ws3YieldCurves"` (the default), at every plan (the plan stops without it); not needed with `"yieldCurves"` |
 | `yieldCurves` | `data.table` | Optional; used only when `curveSource = "yieldCurves"`: the shared yield curves (`integrationSchemas` schema), one row per `curveID` and `age` |
+| `regenCurveMap` | `data.table` | Optional; used only when `curveSource = "yieldCurves"`: `data.table(curveID, regenCurveID)`, the curve a clear-cut stand of `curveID` regenerates on (see below). Absent (`NULL`): a cut stand returns to its own curve at age 0 |
 | `curveFallbacks` | `function` | Optional; used only when `missingCurveAction = "fallback"`: `function(curveID, available)` giving a missing curve's candidates in order (with an optional `"reason"` attribute), as `integrationSchemas::resolveCurves()` takes it. Absent (`NULL`): `integrationSchemas::curveFallbacksLandR` for LandR keys; on `curveSource = "yieldCurves"` with curveIDs that are not LandR keys, no candidates (the generic curve), with a message |
 | `disturbanceTable` | `data.table` | Optional; the shared disturbance table, appended to when `writeDisturbanceTable = TRUE` |
 | `standInventory` | `data.table` | Optional; used only when `useStandInventory = TRUE` |
@@ -34,7 +35,7 @@ At each `ws3Plan` event (every `ws3PeriodLength` years):
 | `harvestConstraints` | `list` | Optional; used only when `useHarvestConstraints = TRUE`. `list(zones, rules)`, see below |
 | `appliedDisturbances` | `data.table` | Optional; used only when `writeDisturbanceTable = TRUE`: the latest year's applied disturbance rows (`disturbanceApply_LandR`) |
 
-The optional inputs (`yieldCurves`, `curveFallbacks`, `standInventory`, `thlb`, `harvestConstraints`, `appliedDisturbances`) are read at event time only. The init builds nothing: it checks that Python
+The optional inputs (`yieldCurves`, `regenCurveMap`, `curveFallbacks`, `standInventory`, `thlb`, `harvestConstraints`, `appliedDisturbances`) are read at event time only. The init builds nothing: it checks that Python
 ws3 is available (stopping if not), checks the parameters and schedules the `ws3Plan` and `harvest`
 events, reads no other module's objects and puts no Python object in the simList. The ws3 model is built at the first `ws3Plan`.
 
@@ -196,6 +197,27 @@ stand whose key has no curve is left out of the plan with a warning.
   plan, the plan gives no harvest, with a warning, as with no forest). At the defaults a development type
   keeps the curve it got when first created, and no report file is created or removed.
 
+### Regenerated-stand curves (`regenCurveMap`)
+
+With `curveSource = "yieldCurves"`, the optional input `regenCurveMap` (`data.table(curveID,
+regenCurveID)`, one row per curve whose stands regenerate on another curve) changes what the plan's
+clearcut does: a stand of a mapped `curveID` cut by the plan enters the development type of its
+`regenCurveID` at age 0, in its own zone combination, and grows on that curve for the rest of the
+plan. Unmapped curves, and every curve when `regenCurveMap` is absent (`NULL`, the default) or has no
+rows, behave as before: a cut stand returns to its own development type at age 0.
+
+- Both IDs of every row must be curves of `yieldCurves`; the plan stops, naming them, on an ID that is
+  not, on more than one row for a `curveID`, on NA, or on an ID ws3 cannot hold (as for stands' IDs).
+- A `regenCurveID` is kept in the plan even when no stand uses it yet: its development type is created
+  with its curve in every zone combination of the plan, before the actions are compiled, so the
+  regenerated area always has a curve.
+- The transitions are set on the ws3 development types at every plan with a map, and set back to the
+  stands' own development types at the next plan after the map is removed.
+- The map shapes the plan only. The stands of later plans come from `standInventory` (their
+  `curveID`), so the provider that makes the inventory and `yieldCurves` (e.g. `yieldCurves_LandR`) gives
+  the cut cells their regenerated curve there.
+- With `curveSource = "ws3YieldCurves"` (the default) `regenCurveMap` is not read.
+
 ### THLB and harvest constraints (`useThlb`, `useHarvestConstraints`)
 
 `harvestConstraints` is `list(zones, rules)`: `zones` a SpatRaster on the grid of `pixelGroupMap`, one named
@@ -275,6 +297,7 @@ biomass_ws3Harvest/
     ├── constraintInputs.R   # reads thlb and harvestConstraints; splits stands by zone combination
     ├── cutHistory.R         # this module's cut cells, kept across plans for the zone shares
     ├── yieldCurveSource.R   # curveSource / missingCurveAction: yieldCurves table, missing curves
+    ├── regenTransitions.R   # regenCurveMap: the curve a clear-cut stand regenerates on
     ├── ws3Constraints.R     # harvest-constraint rules inside the ws3 model
     └── actionDispatch.R     # extensible action registry (clearcut; partial cut slot ready)
 ```
