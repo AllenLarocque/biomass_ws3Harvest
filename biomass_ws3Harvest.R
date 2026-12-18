@@ -550,8 +550,9 @@ del _fm, _ws3fm_init
     if (is.null(sim$yieldCurves))
       stop("curveSource is \"yieldCurves\" but yieldCurves is not supplied")
     curves <- yieldCurvesToWs3(sim$yieldCurves)
-    ## with regenCurveMap, both IDs of each row are kept as if a stand used them, so the regeneration
-    ## targets get their development types (R/regenTransitions.R); stops on a map that does not fit
+    ## with regenCurveMap, both IDs of each row count as used in usableCurves(): a valid unused curve
+    ## is kept anyway, but a key clash with them stops (ws3KeyMap()) instead of dropping the map's
+    ## curve. regenTargets() stops on a map that does not fit (R/regenTransitions.R)
     regenMap <- sim$regenCurveMap
     regenKeep <- tryCatch(regenTargets(regenMap, curves),
                           error = function(e) stop("biomass_ws3Harvest: year ", time(sim), ": ",
@@ -704,8 +705,10 @@ def _ws3_ensure_dtype(fm, dtkey):
   ## with its curve. Set at every plan with a map, and once more to reset them after the map is gone
   ## (R/regenTransitions.R). With no map ever, nothing here runs.
   if (useCurveID && (length(regenKeep) || isTRUE(sim$.ws3RegenSet))) {
-    ws3SetRegenTransitions(fm, if (length(regenKeep)) regenMap else NULL, keyOf,
-                           zoneCombos = if (useZones) unique(stands$zoneCombo) else NULL)
+    tryCatch(ws3SetRegenTransitions(fm, if (length(regenKeep)) regenMap else NULL, keyOf,
+                                    zoneCombos = if (useZones) unique(stands$zoneCombo) else NULL),
+             error = function(e) stop("biomass_ws3Harvest: year ", time(sim), ": ",
+                                      conditionMessage(e), call. = FALSE))
     sim$.ws3RegenSet <- length(regenKeep) > 0L
   }
 

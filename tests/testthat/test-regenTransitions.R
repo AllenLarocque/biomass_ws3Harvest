@@ -123,7 +123,7 @@ test_that("with zones, R is created with its curve in every zone combination, an
   skip_if_not_installed("SpaDES.core")
   skip_if_no_ws3_105()
   L <- toyLandscape()
-  v <- rep(NA_real_, 100); v[c(26:35, 76:100)] <- 1   # zone z: part of pixel group 2, and group 4
+  v <- rep(NA_real_, 100); v[76:85] <- 1   # zone z: part of pixel group 4 (aged 100, cut in period 1)
   hc <- list(zones = terra::setValues(terra::rast(L$pixelGroupMap), v),
              rules = data.table(ruleID = "z:min", zoneLayer = "z", type = "minAge", minAge = 40,
                                 maxShare = NA_real_, belowAge = NA_real_, rotationAge = NA_real_))
@@ -138,11 +138,32 @@ test_that("with zones, R is created with its curve in every zone combination, an
   }
   cut <- reticulate::py_to_r(reticulate::py_eval(
     "lambda fm: {k[3]: sum(v[0] for v in d.values()) for k, d in fm.applied_actions[1]['clearcut'].items() if k[0] == 'Pice_gla'}")(fm))
-  expect_gt(sum(unlist(cut)), 0)
+  expect_setequal(names(cut), c("none", "z"))   # A is cut in both zone combinations
+  expect_true(all(unlist(cut) > 0))
   for (z in names(cut)) {
     expect_equal(dtArea(fm, paste(regenRKey, z, sep = "|"), 1, 0), cut[[z]], tolerance = 1e-9)
     expect_equal(dtArea(fm, paste(regenA, z, sep = "|"), 1, 0), 0)
   }
+})
+
+test_that("over a longer horizon the map changes the plan: more volume, and R itself is cut later", {
+  skip_if_not_installed("SpaDES.core")
+  skip_if_no_ws3_105()
+  prm <- list(curveSource = "yieldCurves", ws3Horizon = 8L)
+  objs <- list(yieldCurves = ycTable(regenCurves()))
+  ref <- ycRun(prm, objects = objs, end = 2020)
+  run <- ycRun(prm, objects = c(objs, list(regenCurveMap = regenMap())), end = 2020)
+  volRef <- ref$sim$ws3HarvestSchedule$vol_harvested
+  vol    <- run$sim$ws3HarvestSchedule$vol_harvested
+  expect_length(vol, 8L)
+  ## the regenerated area grows on R's faster curve: the even-flow plan harvests more in every period
+  expect_gt(vol[1], volRef[1])
+  expect_true(all(vol > volRef))
+  ## R's development type, which no stand started in, is itself clear-cut in a later period
+  cutR <- unlist(reticulate::py_to_r(reticulate::py_eval(
+    "lambda fm: [sum(sum(v[0] for v in d.values()) for k, d in fm.applied_actions[t]['clearcut'].items() if k[0] == 'Regen') for t in fm.periods]")(run$sim$.ws3fm)))
+  expect_equal(cutR[1], 0)
+  expect_gt(sum(cutR[-1]), 0)
 })
 
 test_that("a map removed at a later plan sends A's cut back to A", {
