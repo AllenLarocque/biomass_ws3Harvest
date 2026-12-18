@@ -127,7 +127,8 @@ ws3KeyMap <- function(ids) {
 }
 
 # usableCurves(): `curves` (yieldCurvesToWs3()) without the curves that no stand uses (`used`: the
-# stands' curve IDs) and whose ID ws3 cannot hold (ws3CurveKeys()), or whose ws3 key is that of a
+# stands' curve IDs, and the IDs of `regenCurveMap`, which regenTargets() has checked, so that a
+# regeneration target no stand uses yet is kept) and whose ID ws3 cannot hold (ws3CurveKeys()), or whose ws3 key is that of a
 # used ID (whether or not the table has that ID's curve: a missing one may get a fallback under its
 # own key) or of another kept ID (e.g. an unused "X|_|_" beside "X"). The dropped IDs are named in a
 # warning, and are not offered as fallbacks. Used IDs are not checked here (the plan checks them,

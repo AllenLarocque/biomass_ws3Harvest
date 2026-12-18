@@ -23,6 +23,7 @@ source("../../R/standsFromInventory.R")
 source("../../R/constraintInputs.R")
 source("../../R/cutHistory.R")
 source("../../R/yieldCurveSource.R")
+source("../../R/regenTransitions.R")
 
 # TESTTHAT_WD — absolute path to the project root (4 levels up from tests/testthat/).
 if (nchar(Sys.getenv("TESTTHAT_WD")) == 0L)
